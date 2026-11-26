@@ -14,6 +14,28 @@ class ActiveScaffoldMCPTest < Minitest::Test
     assert_predicate ActiveScaffold::MCP::Tool, :abstract?
   end
 
+  def test_base_tool_has_no_parent_scaffold
+    tool = Class.new(ActiveScaffold::MCP::Tool).new
+
+    assert_nil tool.send(:nested)
+    refute tool.send(:nested?)
+  end
+
+  def test_list_filter_authorization_can_check_parent_scaffold
+    tool_class = Class.new(ActiveScaffold::MCP::ListTool) do
+      def scoped_parent?
+        nested&.association&.scope
+      end
+    end
+    tool = tool_class.new
+    filter = ActiveScaffold::DataStructures::Filter.new(:filter, :links)
+    filter.add(:all, security_method: :scoped_parent?)
+    filter.add(:own)
+
+    refute tool.send(:filter_allowed?, filter[:all])
+    assert tool.send(:filter_allowed?, filter[:own])
+  end
+
   def test_base_tool_supports_active_scaffold_result_state_and_flash
     tool = Class.new(ActiveScaffold::MCP::Tool).new
 

@@ -84,6 +84,12 @@ module ActiveScaffold
         @mcp_presenter ||= self.class.mcp_presenter_class.new(self)
       end
 
+      # MCP calls have no parent scaffold. Shared authorization methods may
+      # inspect nested directly as well as using ActiveScaffold's nested? check.
+      def nested
+        nil
+      end
+
       private
 
       def with_active_scaffold_context
