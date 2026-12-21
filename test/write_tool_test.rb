@@ -267,7 +267,7 @@ class WriteToolTest < Minitest::Test
     @core.create.columns = [:name]
     @core.create.columns.add_subgroup('Details') { |group| group.add :note, :enabled }
     @core.update.columns = [:note]
-    create, update = generate(create: {required_columns: [:name]}, update: {})
+    create, update = generate(create: {}, update: {})
 
     assert_equal %w[name note enabled], create.input_schema[:properties].keys
     assert_equal ['name'], create.input_schema[:required]
@@ -278,6 +278,36 @@ class WriteToolTest < Minitest::Test
     assert_predicate update.call(id: record['id'], name: 'outside'), :error?
     changed = payload(update.call(id: record['id'], note: 'saved'))['record']
     assert_equal({'id' => record['id'], 'note' => 'saved'}, changed)
+  end
+
+  def test_create_infers_required_arguments_from_the_exposed_scaffold_columns
+    @core.columns[:note].required = [:update]
+    @core.columns[:owner].required = [:create]
+    @core.columns[:tags].required = true
+    @core.columns[:enabled].required = true
+    create, update = generate(create: %i[name note owner tags], update: %i[name note owner tags])
+
+    assert_equal %w[name owner_id tag_ids], create.input_schema[:required]
+    assert_equal 'integer', create.input_schema.dig(:properties, 'owner_id', :type)
+    assert_predicate create.call(name: 'sample', tag_ids: []), :error?
+    assert_equal ['id'], update.input_schema[:required]
+    widget = WriteWidget.create!(name: 'sample')
+    payload(update.call(id: widget.id, note: 'changed'))
+    assert_equal 'changed', widget.reload.note
+  end
+
+  def test_required_columns_replaces_inference_for_creates_and_can_require_update_arguments
+    create, update = generate(create: {required_columns: [:note]}, update: {required_columns: [:enabled]})
+
+    assert_equal ['note'], create.input_schema[:required]
+    assert_predicate create.call(name: 'missing note'), :error?
+    assert_equal %w[id enabled], update.input_schema[:required]
+    assert_predicate update.from_wire(id: 1, name: 'missing enabled'), :invalid?
+
+    optional = generate(create: {required_columns: []}).sole
+    assert_empty Array(optional.input_schema[:required])
+    assert_predicate optional.from_wire(note: 'no name'), :valid?
+    assert_error(optional.call(note: 'no name'), 'Name')
   end
 
   def test_explicit_mcp_columns_replace_form_columns_for_schema_assignment_and_readback

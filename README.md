@@ -400,13 +400,12 @@ outside the form without changing the form itself.
 
 ```ruby
 active_scaffold :ticket do |config|
+  config.columns[:subject].required = true
   config.create.columns = %i[subject description]
   config.update.columns = %i[subject status]
 
   config.mcp.expose :show, columns: %i[subject status]
-  config.mcp.expose :create,
-                    required_columns: [:subject],
-                    readback_columns: %i[subject status]
+  config.mcp.expose :create, readback_columns: %i[subject status]
   config.mcp.expose :update,
                     columns: %i[status assignee],
                     optimistic_lock: :required
@@ -423,11 +422,17 @@ such as virtual columns, `has_one`, `has_many` and reserved arguments.
 Explicitly listing an unsupported field
 or resolving to no writable fields raises a configuration error.
 
-Use scaffold names in `columns` and `required_columns`. For example, the
-`assignee` association accepts the foreign key argument `assignee_id`.
-The update tool requires `id` and at least one change. Omitting a field
-preserves its value or default. An optional nullable field accepts an explicit
-JSON null.
+Create tools require each exposed field for which ActiveScaffold returns
+`column.required?(:create)`. This includes explicit column settings such as
+`subject` above and requirements ActiveScaffold infers from model validators.
+Updates are partial. They require `id` and at least one change, so a client
+can omit fields that already have valid values.
+
+For either action, `required_columns:` replaces the default list of required
+writable fields. Use scaffold names, so `required_columns: [:assignee]` requires
+the `assignee_id` argument. Use `required_columns: []` to disable inference.
+Model validations still apply when saving. An omitted field keeps its value
+or default. An optional nullable field accepts an explicit JSON null.
 
 For a `has_and_belongs_to_many :tags` association, configure `:tags` in the
 form or MCP columns. The generated argument is `tag_ids`. Its array items use

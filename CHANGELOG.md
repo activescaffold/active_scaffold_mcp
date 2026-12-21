@@ -6,6 +6,8 @@
 
 - Generate create and update tools with ActiveScaffold authorization and readback
   of persisted values. They inherit form columns unless MCP supplies its own list.
+- Infer required create arguments from ActiveScaffold columns. Updates stay
+  partial and either action can override its requirements with `required_columns`.
 - Assign existing `has_and_belongs_to_many` records using ID arrays in create
   and update tools. An empty array clears links.
 - Support optional or required update versions using the model's locking column

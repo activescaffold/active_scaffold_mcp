@@ -52,7 +52,7 @@ module ActiveScaffold
           fields = write_fields(tool, action, settings[:columns])
           raise ArgumentError, "No writable columns for #{tool.tool_name}" if fields.empty?
 
-          required = Array(settings[:required_columns])
+          required = settings.fetch(:required_columns) { default_required_columns(tool, fields.keys) }
           raise ArgumentError, 'required_columns must be writable' unless (required - fields.keys).empty?
 
           tool.mcp_param_mappings = fields.to_h do |name, field|
@@ -64,6 +64,14 @@ module ActiveScaffold
             [field.argument, name]
           end.freeze
           tool.mcp_output_column_names = settings.fetch(:readback_columns, fields.keys)
+        end
+
+        def default_required_columns(tool, names)
+          # Partial updates can omit fields whose existing values satisfy the model.
+          return [] unless tool.mcp_action_name == :create
+
+          columns = tool.active_scaffold_config.columns
+          names.select { |name| columns[name]&.required?(:create) }
         end
 
         def write_fields(tool, action, override)
