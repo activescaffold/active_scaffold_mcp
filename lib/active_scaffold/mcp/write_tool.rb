@@ -56,11 +56,21 @@ module ActiveScaffold
         super(record, columns, attributes, ...)
       end
 
+      def update_column_from_params(record, column, value, ...)
+        super
+      rescue ActiveRecord::RecordNotFound
+        raise unless column.association&.habtm?
+
+        record.errors.add(column.name, :invalid)
+      end
+
       # A missing belongs_to target otherwise looks like an explicit clear.
       def column_value_from_param_value(record, column, value, ...)
         result = super
         if !value.nil? && result.nil? && column.association&.belongs_to?
           record.errors.add(column.name, :invalid)
+        elsif record.persisted? && column.association&.habtm?
+          mark_membership_change(record, column, result)
         end
         result
       end
@@ -80,6 +90,20 @@ module ActiveScaffold
       class VersionConflict < StandardError; end
 
       private
+
+      # Join-table writes alone leave the parent clean. Make its normal save
+      # advance the version when the set of linked records actually changes.
+      def mark_membership_change(record, column, targets)
+        version = self.class.mcp_version_column
+        return unless version
+        return if record.public_send(column.name).to_set == targets.to_set
+
+        if version == :updated_at
+          record.updated_at = Time.current
+        else
+          record.public_send(:"#{version}_will_change!")
+        end
+      end
 
       def tool_authorized?
         return false unless super

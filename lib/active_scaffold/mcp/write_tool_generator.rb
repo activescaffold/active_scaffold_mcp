@@ -3,6 +3,8 @@
 module ActiveScaffold
   module MCP
     class WriteToolGenerator < ToolGenerator
+      Field = Data.define(:argument, :column, :collection)
+
       class << self
         def generate_tool_for(controller_class:, action_name:, action_config:, mcp_config:, settings:)
           core_config = mcp_config.core
@@ -54,8 +56,12 @@ module ActiveScaffold
           raise ArgumentError, 'required_columns must be writable' unless (required - fields.keys).empty?
 
           tool.mcp_param_mappings = fields.to_h do |name, field|
-            add_property(tool, field, required.include?(name))
-            [field.name.to_sym, name]
+            if field.collection
+              add_ids_property(tool, field, required.include?(name))
+            else
+              add_property(tool, field.column, required.include?(name))
+            end
+            [field.argument, name]
           end.freeze
           tool.mcp_output_column_names = settings.fetch(:readback_columns, fields.keys)
         end
@@ -77,14 +83,32 @@ module ActiveScaffold
         def field_for(tool, name)
           core = tool.active_scaffold_config
           association = core.model.reflect_on_association(name)
-          return if association && !association.belongs_to?
+          field =
+            if association&.macro == :has_and_belongs_to_many
+              collection_field(association)
+            elsif !association || association.belongs_to?
+              key = association ? association.foreign_key : name
+              column = core._columns_hash[key.to_s]
+              Field.new(column.name.to_sym, column, false) if column
+            end
+          field if field && !reserved_argument?(tool, field.argument)
+        end
 
-          key = association ? association.foreign_key : name
-          field = core._columns_hash[key.to_s]
-          return unless field
-          return if reserved_argument?(tool, field.name.to_sym)
+        def collection_field(association)
+          target = association.klass
+          column = target.columns_hash[target.primary_key]
+          return unless column && %w[integer string].include?(json_type(column))
 
-          field
+          Field.new(:"#{association.name.to_s.singularize}_ids", column, true)
+        end
+
+        def add_ids_property(tool, field, required)
+          items = {type: json_type(field.column)}
+          items[:pattern] = '\S' if items[:type] == 'string'
+          tool.property field.argument, type: 'array', items:, uniqueItems: true, required:,
+                                        description: 'Replace all links with these existing IDs. Pass [] to clear.'
+          # Preserve arrays and null exactly for validation, including calls made directly in Ruby.
+          tool.attribute field.argument, ActiveModel::Type::Value.new
         end
 
         def reserved_argument?(tool, name)

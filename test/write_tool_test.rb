@@ -13,7 +13,14 @@ end
 
 class WriteWidget < ApplicationRecord
   belongs_to :owner, class_name: 'WriteWidget', optional: true
+  has_and_belongs_to_many :tags, class_name: 'WriteTag'
+  has_and_belongs_to_many :categories, class_name: 'WriteCategory'
+  has_many :children, class_name: 'WriteWidget', foreign_key: :owner_id, inverse_of: :owner
   validates :name, presence: true
+
+  def tags_authorized_for_update?
+    name != 'restricted'
+  end
 
   def authorized_for_update?
     name != 'locked'
@@ -28,7 +35,17 @@ class WriteWidget < ApplicationRecord
   end
 end
 
+class WriteTag < ApplicationRecord
+  def to_label
+    name
+  end
+end
+
+class WriteCategory < ApplicationRecord
+end
+
 class TimestampWidget < ApplicationRecord
+  has_and_belongs_to_many :tags, class_name: 'WriteTag'
 end
 
 class PlainWidget < ApplicationRecord
@@ -48,6 +65,11 @@ class WriteToolTest < Minitest::Test
       t.integer :lock_version, default: 0, null: false
       t.timestamps
     end
+    connection.create_table(:write_tags) { |t| t.string :name }
+    connection.create_join_table(:write_tags, :write_widgets)
+    connection.create_join_table(:write_tags, :timestamp_widgets)
+    connection.create_table(:write_categories, id: :string)
+    connection.create_join_table(:write_categories, :write_widgets, column_options: {type: :string})
     connection.create_table(:timestamp_widgets) do |t|
       t.string :name
       t.timestamps
@@ -59,6 +81,7 @@ class WriteToolTest < Minitest::Test
   end
 
   def teardown
+    ActiveScaffold::Registry.user_settings.clear
     ActionMCP::Current.user = @previous_user
     ActiveRecord::Base.connection_pool.disconnect!
   end
@@ -131,6 +154,75 @@ class WriteToolTest < Minitest::Test
     assert_equal owner, child.reload.owner
     assert_predicate update.call(id: child.id, owner_id: nil), :success?
     assert_nil child.reload.owner
+  end
+
+  def test_habtm_ids_assign_replace_and_clear_existing_links
+    @core.create.columns.add :tags
+    @core.columns[:tags].associated_limit = nil
+    first = WriteTag.create!(name: 'first')
+    second = WriteTag.create!(name: 'second')
+    create, update = generate(create: {required_columns: [:tags]}, update: %i[name tags])
+    schema = create.input_schema
+    assert_includes schema[:required], 'tag_ids'
+    assert_equal 'array', schema.dig(:properties, 'tag_ids', :type)
+    assert_equal 'integer', schema.dig(:properties, 'tag_ids', :items, :type)
+    assert_predicate create.call(name: 'missing'), :error?
+    created = payload(create.call(name: 'widget', tag_ids: [first.id, second.id]))
+    widget = WriteWidget.sole
+    assert_equal [first.id, second.id], widget.tag_ids.sort
+    assert_equal [first.id, second.id], created.dig('record', 'tags').pluck('id').sort
+    payload(update.call(id: widget.id, name: 'renamed'))
+    assert_equal [first.id, second.id], widget.reload.tag_ids.sort
+    version = widget.lock_version
+    result = payload(update.call(id: widget.id, expected_version: version, tag_ids: [second.id]))
+    assert_equal [second.id], widget.reload.tag_ids
+    assert_equal version + 1, result['version']
+    assert_error(update.call(id: widget.id, expected_version: version, tag_ids: []), 'VERSION_CONFLICT')
+    assert_equal [second.id], widget.reload.tag_ids
+    assert_empty payload(update.call(id: widget.id, tag_ids: [])).dig('record', 'tags')
+    assert_empty widget.reload.tag_ids
+    assert_equal 2, WriteTag.count
+  end
+
+  def test_habtm_membership_changes_advance_timestamp_versions
+    @core = scaffold(:timestamp_widget, [:tags])
+    update = generate(update: {readback_columns: []}).sole
+    tag = WriteTag.create!(name: 'new')
+    widget = TimestampWidget.create!(updated_at: 1.day.ago)
+    version = widget.updated_at.utc.iso8601(6)
+    result = payload(update.call(id: widget.id, tag_ids: [tag.id], expected_version: version))
+    refute_equal version, result['version']
+    assert_equal widget.reload.updated_at.utc.iso8601(6), result['version']
+    unchanged = payload(update.call(id: widget.id, tag_ids: [tag.id], expected_version: result['version']))
+    assert_equal result['version'], unchanged['version']
+    assert_error(update.call(id: widget.id, tag_ids: [], expected_version: version), 'VERSION_CONFLICT')
+    assert_equal [tag.id], widget.reload.tag_ids
+  end
+
+  def test_invalid_or_unauthorized_habtm_changes_preserve_existing_links
+    tag = WriteTag.create!(name: 'one')
+    widget = WriteWidget.create!(name: 'widget', tags: [tag])
+    update = generate(update: {columns: %i[name tags], readback_columns: []}).sole
+    assert_error(update.call(id: widget.id, tag_ids: [tag.id, -1]), 'Tags')
+    [nil, tag.id, [tag.id.to_s], [{id: tag.id}], [tag.id, tag.id]].each do |ids|
+      assert_predicate update.call(id: widget.id, tag_ids: ids), :error?, ids.inspect
+      assert_equal [tag.id], widget.reload.tag_ids
+    end
+    assert_error(update.call(id: widget.id, tag_ids: [], name: ''), 'Name')
+    assert_equal [tag.id], widget.reload.tag_ids
+    widget.update!(name: 'restricted')
+    assert_error(update.call(id: widget.id, tag_ids: []), 'not allowed')
+    assert_equal [tag.id], widget.reload.tag_ids
+    assert_raises(ArgumentError) { generate(update: [:children]) }
+  end
+
+  def test_habtm_with_string_keys_uses_singular_association_name_and_target_type
+    WriteCategory.create!(id: 'blue')
+    create = generate(create: {columns: %i[name categories], readback_columns: []}).sole
+    assert_equal 'string', create.input_schema.dig(:properties, 'category_ids', :items, :type)
+    assert_predicate create.call(name: 'sample', category_ids: [' ']), :error?
+    payload(create.call(name: 'sample', category_ids: ['blue']))
+    assert_equal ['blue'], WriteWidget.sole.category_ids
   end
 
   def test_lock_version_precedence_and_optional_updates

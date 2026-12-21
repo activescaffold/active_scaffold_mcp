@@ -417,9 +417,10 @@ Here `create_ticket` inherits `subject` and `description`. The override lets
 `update_ticket` change `status` and `assignee`, leaving `subject` out of the tool.
 
 The built-in `WriteToolGenerator` supports Active Record models with one primary
-key. It flattens form groups and uses scalar database columns and `belongs_to`
-associations. It skips unsupported form fields such as virtual columns,
-collections, and reserved arguments. Explicitly listing an unsupported field
+key. It flattens form groups and supports scalar database columns, `belongs_to`
+and `has_and_belongs_to_many` associations. It skips unsupported form fields
+such as virtual columns, `has_one`, `has_many` and reserved arguments.
+Explicitly listing an unsupported field
 or resolving to no writable fields raises a configuration error.
 
 Use scaffold names in `columns` and `required_columns`. For example, the
@@ -427,6 +428,15 @@ Use scaffold names in `columns` and `required_columns`. For example, the
 The update tool requires `id` and at least one change. Omitting a field
 preserves its value or default. An optional nullable field accepts an explicit
 JSON null.
+
+For a `has_and_belongs_to_many :tags` association, configure `:tags` in the
+form or MCP columns. The generated argument is `tag_ids`. Its array items use
+the associated model's primary key type. For example, an update with
+`{"id": 42, "tag_ids": [3, 5]}` replaces the links on record 42 with links to
+existing tags 3 and 5. Omit `tag_ids` to preserve the links, or pass `[]` to
+clear them. Duplicate IDs, unknown IDs, null and nested objects are rejected.
+Readback uses the normal association presenter and its configured limit.
+Membership changes advance the parent's version when MCP locking is enabled.
 
 Writes use ActiveScaffold's authorization, attribute assignment, validation,
 and save hooks. The tool does not run controller callbacks. Supply application
