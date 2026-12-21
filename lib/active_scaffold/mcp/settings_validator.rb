@@ -56,6 +56,12 @@ module ActiveScaffold
       def valid_settings_for_create?(setting, value)
         return [true, false].include?(value) if setting == :idempotent
 
+        if setting == :properties
+          return value.is_a?(Hash) && value.all? do |name, options|
+            name.respond_to?(:to_sym) && options.is_a?(Hash) && options.keys.all? { |key| key.respond_to?(:to_sym) }
+          end
+        end
+
         WRITE_COLUMNS.include?(setting)
       end
 

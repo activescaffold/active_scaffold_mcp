@@ -9,6 +9,8 @@ require 'active_scaffold/extensions/unsaved_record'
 class ApplicationRecord < ActiveRecord::Base
   self.abstract_class = true
   include ActiveScaffold::ActiveRecordPermissions::ModelUserAccess::Model
+  include ActiveScaffold::UnsavedAssociated
+  include ActiveScaffold::UnsavedRecord
 end
 
 class WriteWidget < ApplicationRecord
@@ -16,7 +18,10 @@ class WriteWidget < ApplicationRecord
   has_and_belongs_to_many :tags, class_name: 'WriteTag'
   has_and_belongs_to_many :categories, class_name: 'WriteCategory'
   has_many :children, class_name: 'WriteWidget', foreign_key: :owner_id, inverse_of: :owner
+  enum :state, {draft: 0, published: 1}, prefix: true
   validates :name, presence: true
+  validates :code, length: {in: 2..16}, allow_nil: true
+  validates :score, numericality: {greater_than: 0, less_than_or_equal_to: 10}, allow_nil: true, on: :create
 
   def tags_authorized_for_update?
     name != 'restricted'
@@ -60,6 +65,9 @@ class WriteToolTest < Minitest::Test
     connection.create_table(:write_widgets) do |t|
       t.string :name, null: false
       t.string :note
+      t.string :code, limit: 9
+      t.integer :state
+      t.decimal :score, precision: 8, scale: 2
       t.boolean :enabled, default: true
       t.bigint :owner_id
       t.integer :lock_version, default: 0, null: false
@@ -208,7 +216,7 @@ class WriteToolTest < Minitest::Test
       assert_predicate update.call(id: widget.id, tag_ids: ids), :error?, ids.inspect
       assert_equal [tag.id], widget.reload.tag_ids
     end
-    assert_error(update.call(id: widget.id, tag_ids: [], name: ''), 'Name')
+    assert_error(update.call(id: widget.id, tag_ids: [], name: ' '), 'Name')
     assert_equal [tag.id], widget.reload.tag_ids
     widget.update!(name: 'restricted')
     assert_error(update.call(id: widget.id, tag_ids: []), 'not allowed')
@@ -310,6 +318,79 @@ class WriteToolTest < Minitest::Test
     assert_error(optional.call(note: 'no name'), 'Name')
   end
 
+  def test_expose_overrides_properties_by_column_or_argument
+    @core.mcp.actions = {}
+    @core.mcp.expose :update, columns: %i[note owner tags], properties: {
+      'note' => {description: 'Public note', min_length: 2, maxLength: 8, nullable: false, required: true},
+      owner_id: {minimum: 1}, tags: {max_items: 2, items: {minimum: 1}}
+    }
+    update = ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, @core.mcp).sole
+    properties = update.input_schema[:properties]
+    assert_equal %w[id note], update.input_schema[:required]
+    assert_equal({description: 'Public note', type: 'string', minLength: 2, maxLength: 8}, properties['note'])
+    assert_equal 1, properties.dig('owner_id', :minimum)
+    assert_equal 2, properties.dig('tag_ids', :maxItems)
+    assert_equal({type: 'integer', minimum: 1}, properties.dig('tag_ids', :items))
+    assert_predicate update.from_wire(id: 1, note: 'x'), :invalid?
+    assert_predicate update.from_wire(id: 1, note: 'ok', tag_ids: [1, 2, 3]), :invalid?
+    assert_predicate update.from_wire(id: 1, note: 'ok', tag_ids: [1]), :valid?
+  end
+
+  def test_nullable_type_override_keeps_the_argument_cast_and_form_formats
+    @core.columns[:note].form_ui = :email
+    create = generate(create: {columns: %i[owner note], required_columns: [:owner],
+                               properties: {owner: {type: %w[integer null]}}}).sole
+    assert_equal 'email', create.input_schema.dig(:properties, 'note', :format)
+    assert_equal %w[integer null], create.input_schema.dig(:properties, 'owner_id', :type)
+    assert_equal 7, create.from_wire(owner_id: 7).owner_id
+    assert_predicate create.from_wire(owner_id: nil), :valid?
+  end
+
+  def test_rejects_invalid_property_configuration
+    assert_raises(ArgumentError) { generate(create: {properties: {name: :string}}) }
+    assert_raises(ArgumentError) { generate(update: {properties: {unknown: {minimum: 1}}}) }
+    assert_raises(ArgumentError) { generate(update: {properties: {owner: {}, owner_id: {}}}) }
+    assert_raises(ArgumentError) { generate(update: {properties: {name: {nullable: :no}}}) }
+    assert_raises(ArgumentError) { generate(update: {columns: [:tags], properties: {tags: {items: 1}}}) }
+    assert_raises(ArgumentError) { generate(update: {columns: [:tags], properties: {tags: {type: 'string'}}}) }
+  end
+
+  def test_infers_action_specific_constraints_and_enum_keys
+    @core.columns[:note].form_ui = [:radio, {options: ['small', %w[Large large]]}]
+    fields = %i[name code note state score]
+    create, update = generate(create: fields, update: fields)
+    properties = create.input_schema[:properties]
+    assert_equal 1, properties.dig('name', :minLength)
+    assert_equal 2, properties.dig('code', :minLength)
+    assert_equal 9, properties.dig('code', :maxLength)
+    assert_equal ['small', 'large', nil], properties.dig('note', :enum)
+    assert_equal ['draft', 'published', nil], properties.dig('state', :enum)
+    assert_equal %w[string null], properties.dig('state', :type)
+    assert_equal 0, properties.dig('score', :exclusiveMinimum)
+    assert_equal 10, properties.dig('score', :maximum)
+    assert_equal 0.01, properties.dig('score', :multipleOf)
+    refute update.input_schema[:properties]['score'].key?(:exclusiveMinimum)
+    assert_equal 'string', update.input_schema.dig(:properties, 'name', :type)
+    assert_predicate create.from_wire(name: 'valid', state: 'bad'), :invalid?
+    assert_predicate create.from_wire(name: 'valid', score: 0), :invalid?
+    assert_predicate create.from_wire(name: 'valid', code: 'a'), :invalid?
+    payload(create.call(name: 'valid', state: 'draft', score: 1.25, note: nil))
+    assert_equal 'draft', WriteWidget.sole.state
+  end
+
+  def test_overrides_replace_or_remove_individual_inferred_keywords
+    create = generate(create: {columns: %i[name code state], properties: {
+                        name: {required: false}, code: {min_length: nil, max_length: 4},
+                        state: {enum: ['published'], nullable: false}
+                      }}).sole
+    assert_empty Array(create.input_schema[:required])
+    properties = create.input_schema[:properties]
+    refute properties['code'].key?(:minLength)
+    assert_equal 4, properties.dig('code', :maxLength)
+    assert_equal ['published'], properties.dig('state', :enum)
+    assert_equal 'string', properties.dig('state', :type)
+  end
+
   def test_explicit_mcp_columns_replace_form_columns_for_schema_assignment_and_readback
     @core.create.columns = %i[name enabled]
     @core.update.columns = [:enabled]
@@ -379,7 +460,7 @@ class WriteToolTest < Minitest::Test
   def test_failed_write_is_replayed_without_resaving
     install_store
     update = generate(update: {columns: [:name], idempotent: true}).sole
-    arguments = {id: WriteWidget.create!(name: 'old').id, name: '', operation_id: SecureRandom.uuid}
+    arguments = {id: WriteWidget.create!(name: 'old').id, name: ' ', operation_id: SecureRandom.uuid}
     first = update.call(arguments)
     assert_error(first, 'Name')
     assert_equal 'failed', MCPOperation.sole.status

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'active_scaffold/mcp/write_property'
+
 module ActiveScaffold
   module MCP
     class WriteToolGenerator < ToolGenerator
@@ -55,15 +57,21 @@ module ActiveScaffold
           required = settings.fetch(:required_columns) { default_required_columns(tool, fields.keys) }
           raise ArgumentError, 'required_columns must be writable' unless (required - fields.keys).empty?
 
+          install_fields(tool, fields, required, settings.fetch(:properties, {}))
+          tool.mcp_output_column_names = settings.fetch(:readback_columns, fields.keys)
+        end
+
+        def install_fields(tool, fields, required, overrides)
+          properties = overrides.transform_keys(&:to_sym)
           tool.mcp_param_mappings = fields.to_h do |name, field|
-            if field.collection
-              add_ids_property(tool, field, required.include?(name))
-            else
-              add_property(tool, field.column, required.include?(name))
-            end
+            options = properties.delete(field.argument) || properties.delete(name) || {}
+            property = WriteProperty.new(tool, name, field, schema_options(field.column))
+            property.install(required.include?(name), options)
             [field.argument, name]
           end.freeze
-          tool.mcp_output_column_names = settings.fetch(:readback_columns, fields.keys)
+          return if properties.empty?
+
+          raise ArgumentError, "Unknown or duplicate write properties: #{properties.keys.to_sentence}"
         end
 
         def default_required_columns(tool, names)
@@ -110,29 +118,11 @@ module ActiveScaffold
           Field.new(:"#{association.name.to_s.singularize}_ids", column, true)
         end
 
-        def add_ids_property(tool, field, required)
-          items = {type: json_type(field.column)}
-          items[:pattern] = '\S' if items[:type] == 'string'
-          tool.property field.argument, type: 'array', items:, uniqueItems: true, required:,
-                                        description: 'Replace all links with these existing IDs. Pass [] to clear.'
-          # Preserve arrays and null exactly for validation, including calls made directly in Ruby.
-          tool.attribute field.argument, ActiveModel::Type::Value.new
-        end
-
         def reserved_argument?(tool, name)
           model = tool.active_scaffold_config.model
           reserved = %i[id expected_version operation_id created_at updated_at] + [model.primary_key.to_sym]
           reserved << model.locking_column.to_sym if model.respond_to?(:locking_column)
           reserved.include?(name) || tool.method_defined?(name) || tool.private_method_defined?(name)
-        end
-
-        def add_property(tool, field, required)
-          options = schema_options(field)
-          type = options[:type]
-          options[:type] = [type, 'null'] if field.null && !required
-          tool.property field.name, **options, description: field.name.humanize, required: required
-          # ActionMCP maps JSON Schema union types to strings by default.
-          tool.attribute field.name, {'number' => :float}.fetch(type, type.to_sym) if options[:type].is_a?(Array)
         end
 
         def tool_resource_name(mcp_config)

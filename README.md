@@ -434,6 +434,36 @@ the `assignee_id` argument. Use `required_columns: []` to disable inference.
 Model validations still apply when saving. An omitted field keeps its value
 or default. An optional nullable field accepts an explicit JSON null.
 
+Until ActiveScaffold 4.5 is released, use its `master` branch for write tools.
+Each write tool uses `column.constraints` to combine the validations for its
+action with the validations shared by both actions.
+It infers Rails enum keys (including integer-backed enums), static inclusion
+lists and form choices, length limits, numeric bounds, decimal scale and
+nullability. A field can be optional on update and still reject an explicit
+`null`. Record-dependent rules run when the model is saved.
+
+Use `properties:` to override individual keywords for a writable field. Keys
+can be scaffold column names or generated argument names. Use only one name
+per field. The following example keeps the inferred priority choices and
+limits each update to five tag IDs.
+
+```ruby
+config.mcp.expose :update,
+                  columns: %i[subject priority assignee tags],
+                  properties: {
+                    subject: {min_length: 1, max_length: 63, description: 'Short ticket subject'},
+                    priority: {nullable: false},
+                    assignee_id: {minimum: 1},
+                    tags: {max_items: 5, items: {minimum: 1}}
+                  }
+```
+
+Use either `max_length` or `maxLength`. Set an inferred keyword such as
+`max_length` to `nil` to remove it. A property's `required:` overrides the
+required list for that argument, and `nullable:` controls whether a scalar
+accepts JSON null. Overrides do not expose additional columns or change the
+model's validations.
+
 For a `has_and_belongs_to_many :tags` association, configure `:tags` in the
 form or MCP columns. The generated argument is `tag_ids`. Its array items use
 the associated model's primary key type. For example, an update with

@@ -4,6 +4,10 @@
 
 ### Added
 
+- Infer write schemas from ActiveScaffold column constraints and support
+  per-field schema overrides with `expose :create` and `expose :update`
+  through `properties:`.
+
 - Generate create and update tools with ActiveScaffold authorization and readback
   of persisted values. They inherit form columns unless MCP supplies its own list.
 - Infer required create arguments from ActiveScaffold columns. Updates stay

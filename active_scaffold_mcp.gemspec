@@ -21,6 +21,7 @@ Gem::Specification.new do |spec|
   spec.require_paths = ['lib']
 
   spec.add_dependency 'actionmcp', '>= 0.200'
+  # Wait for ActiveScaffold 4.5 to ship, then raise this minimum to 4.5 before releasing writable tools.
   spec.add_dependency 'active_scaffold', '>= 4.4'
   spec.add_dependency 'rails', '>= 8.1'
   spec.metadata['rubygems_mfa_required'] = 'true'
