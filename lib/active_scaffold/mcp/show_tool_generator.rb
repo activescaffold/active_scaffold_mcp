@@ -28,6 +28,7 @@ module ActiveScaffold
                             lookup_columns:)
           Class.new(ActiveScaffold::MCP::ShowTool).tap do |tool_class|
             configure_tool_class(tool_class, controller_class:, action_name:, core_config:, mcp_config:, settings:)
+            tool_class.mcp_version_column = Versioning.column_for(mcp_config)
             tool_class.mcp_lookup_column_names = lookup_columns.freeze
             tool_class.mcp_primary_key_name = primary_key.to_sym
             tool_class.include ActiveScaffold::Actions::List if core_config.actions.include?(:list)

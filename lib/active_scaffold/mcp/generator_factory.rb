@@ -22,6 +22,7 @@ module ActiveScaffold
         @registration_position = 0
         register ActiveScaffold::MCP::ListToolGenerator, actions: :list
         register ActiveScaffold::MCP::ShowToolGenerator, actions: :show
+        register ActiveScaffold::MCP::WriteToolGenerator, actions: %i[create update]
       end
 
       def register(generator, actions:)

@@ -6,6 +6,7 @@ module ActiveScaffold
   module MCP
     class ShowTool < Tool
       abstract!
+      include Versioning
 
       class_attribute :mcp_lookup_column_names, instance_accessor: false, default: [].freeze
       class_attribute :mcp_primary_key_name, instance_accessor: false
@@ -24,7 +25,7 @@ module ActiveScaffold
       protected
 
       def render_result
-        render(text: JSON.generate(record: mcp_record_hash(@record, mcp_output_columns)))
+        render(text: JSON.generate(mcp_record_result))
       end
 
       private

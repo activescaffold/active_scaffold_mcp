@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- Generate create and update tools with ActiveScaffold authorization and readback
+  of persisted values. They inherit form columns unless MCP supplies its own list.
+- Support optional or required update versions using the model's locking column
+  or `updated_at`.
+- Support idempotent writes and install their operation store with
+  `bin/rails generate active_scaffold_mcp:install`.
+
 ## 0.1.3 - 2026-11-17
 
 ### Added

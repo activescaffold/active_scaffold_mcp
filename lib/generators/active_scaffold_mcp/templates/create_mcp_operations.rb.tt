@@ -1,0 +1,20 @@
+# frozen_string_literal: true
+
+class <%= 'create_mcp_operations'.camelize %> < ActiveRecord::Migration[<%= ActiveRecord::Migration.current_version %>]
+  def change
+    create_table :mcp_operations do |t|
+      t.bigint :user_id, null: false
+      t.string :tool_name, null: false
+      t.string :operation_id, limit: 36, null: false
+      t.string :request_digest, limit: 64, null: false
+      t.string :status, limit: 16, null: false
+      t.text :response_json
+      t.datetime :expires_at, null: false
+      t.timestamps
+    end
+
+    add_index :mcp_operations, %i[tool_name user_id operation_id], unique: true,
+                                                                   name: 'index_mcp_operations_on_tool_user_operation'
+    add_index :mcp_operations, :expires_at
+  end
+end

@@ -9,7 +9,7 @@
 
 `active_scaffold_mcp` generates ActionMCP tools from ActiveScaffold controller configuration.
 
-The gem is under initial development. The first implementation will provide a configuration DSL, a generated-tool registry, and read-only list and show tools.
+The built-in generators support list, show, create and update actions.
 
 ## Requirements
 
@@ -390,6 +390,114 @@ ActiveScaffold.defaults do |config|
   config.mcp.settings_validator = ApplicationMCPSettingsValidator
 end
 ```
+
+## Create and update tools
+
+By default, `config.mcp.expose :create` and `config.mcp.expose :update` reuse
+`config.create.columns` and `config.update.columns`, respectively. An explicit
+MCP `columns:` list replaces the form list for that tool. It can include fields
+outside the form without changing the form itself.
+
+```ruby
+active_scaffold :ticket do |config|
+  config.create.columns = %i[subject description]
+  config.update.columns = %i[subject status]
+
+  config.mcp.expose :show, columns: %i[subject status]
+  config.mcp.expose :create,
+                    required_columns: [:subject],
+                    readback_columns: %i[subject status]
+  config.mcp.expose :update,
+                    columns: %i[status assignee],
+                    optimistic_lock: :required
+end
+```
+
+Here `create_ticket` inherits `subject` and `description`. The override lets
+`update_ticket` change `status` and `assignee`, leaving `subject` out of the tool.
+
+The built-in `WriteToolGenerator` supports Active Record models with one primary
+key. It flattens form groups and uses scalar database columns and `belongs_to`
+associations. It skips unsupported form fields such as virtual columns,
+collections, and reserved arguments. Explicitly listing an unsupported field
+or resolving to no writable fields raises a configuration error.
+
+Use scaffold names in `columns` and `required_columns`. For example, the
+`assignee` association accepts the foreign key argument `assignee_id`.
+The update tool requires `id` and at least one change. Omitting a field
+preserves its value or default. An optional nullable field accepts an explicit
+JSON null.
+
+Writes use ActiveScaffold's authorization, attribute assignment, validation,
+and save hooks. The tool does not run controller callbacks. Supply application
+scopes, relationship checks and callbacks such as `before_create_save` through
+the action's `modules`. In particular, restrict `beginning_of_chain` to the
+records the current user can access and validate allowed association targets.
+
+The response contains the reloaded `record` with its primary key and the
+readable fields in `readback_columns` (defaults to the write columns). Use
+`readback_columns: []` for just the key. If the record cannot be read, the
+response only confirms success. When show is exposed and the key is readable,
+`readback` identifies the show tool, honoring its configured name. For example,
+a successful create can return the following JSON.
+
+```json
+{
+  "record": {"id": 42, "subject": "New request", "status": "open"},
+  "version": 0,
+  "readback": {"tool": "show_ticket", "id": 42}
+}
+```
+
+### Optimistic locking
+
+By default (`optimistic_lock: :auto`), updates accept an optional
+`expected_version` when the model has an Active Record locking column
+(normally `lock_version`) or, failing that, `updated_at`. Show and write results
+include the readable `version`. Pass it back unchanged. Timestamp versions use
+UTC with microsecond precision and only detect changes that advance the stored
+timestamp. The tool checks the version on the scoped row under a database lock
+inside the update transaction. A mismatch returns `VERSION_CONFLICT`.
+
+Use `:required` to require a version on every update, `true` for optional input
+with a required backing column, or `false` to disable the MCP check. Auto mode
+omits the argument if neither column exists. The other enabled modes raise at
+generation time in that case. Active Record's own locking still applies.
+
+### Optional idempotency
+
+Only applications using `idempotent: true` need an operation store. Install it
+once before enabling the setting.
+
+```sh
+bin/rails generate active_scaffold_mcp:install
+bin/rails db:migrate
+```
+
+The generator creates `app/models/mcp_operation.rb` and a migration for
+`mcp_operations`. The generated `MCPOperation` uses `ApplicationRecord`.
+Adjust the migration's bigint `user_id` before migrating if your user IDs use a
+different type. Existing applications with a compatible table can include
+`ActiveScaffold::MCP::Operation` in their model and skip the generator.
+
+```ruby
+config.mcp.create.idempotent = true
+config.mcp.update.idempotent = true
+```
+
+Each enabled tool requires an authenticated `current_user.id` and a client
+UUID in `operation_id`. Use a new UUID for each intentional write. A retry
+with the same user, tool, UUID and arguments replays the saved success or
+failure. Reusing the UUID with different inputs returns
+`IDEMPOTENCY_KEY_REUSED`. A pending operation returns `OPERATION_IN_PROGRESS`.
+Operation rows contain the response and a digest of the input. They expire
+after seven days and are pruned in batches on writes. Protect this table like
+the underlying records. A crash can leave a pending operation, so verify the
+record before retrying with a new UUID.
+
+For a handwritten ActionMCP tool, prepend `ActiveScaffold::MCP::IdempotentWrite`
+to the concrete class that defines `perform`. Put access checks in callbacks that
+run before `perform` so they run again on retries.
 
 ## Tool generators
 

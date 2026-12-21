@@ -1,0 +1,116 @@
+# frozen_string_literal: true
+
+module ActiveScaffold
+  module MCP
+    class WriteToolGenerator < ToolGenerator
+      class << self
+        def generate_tool_for(controller_class:, action_name:, action_config:, mcp_config:, settings:)
+          core_config = mcp_config.core
+          primary_key = core_config.model.primary_key
+          if primary_key.blank? || primary_key.is_a?(Array)
+            raise ArgumentError, 'write tools require a single primary key'
+          end
+
+          Class.new(WriteTool).tap do |tool|
+            configure_tool_class(tool, controller_class:, action_name:, core_config:, mcp_config:, settings:)
+            tool.description(settings[:description] || "#{tool.title}. Omitted fields keep their values.")
+            tool.read_only false
+            tool.destructive false
+            tool.mcp_version_column = Versioning.column_for(mcp_config)
+            configure_action(tool, action_name, mcp_config, settings)
+            add_fields(tool, action_config, settings)
+            include_extensions(tool, settings)
+            tool.prepend IdempotentWrite if settings[:idempotent]
+          end
+        end
+
+        private
+
+        def configure_action(tool, action_name, config, settings)
+          if config.core.actions.include?(:show) && (show = config.settings_for(:show))
+            tool.mcp_readback_tool = show[:name] || "show_#{tool_resource_name(config)}"
+          end
+          if action_name == :create
+            tool.include ActiveScaffold::Actions::Create
+            return
+          end
+
+          tool.include ActiveScaffold::Actions::Update
+          columns = config.core._columns_hash
+          tool.property :id, **schema_options(columns.fetch(config.core.model.primary_key.to_s)),
+                             description: "Database ID of the #{singular_label(config)} to update", required: true
+          return unless tool.mcp_version_column
+
+          tool.property :expected_version, **schema_options(columns.fetch(tool.mcp_version_column.to_s)),
+                                           description: 'Version from the last read. Rejects stale updates.',
+                                           required: settings[:optimistic_lock] == :required
+        end
+
+        def add_fields(tool, action, settings)
+          fields = write_fields(tool, action, settings[:columns])
+          raise ArgumentError, "No writable columns for #{tool.tool_name}" if fields.empty?
+
+          required = Array(settings[:required_columns])
+          raise ArgumentError, 'required_columns must be writable' unless (required - fields.keys).empty?
+
+          tool.mcp_param_mappings = fields.to_h do |name, field|
+            add_property(tool, field, required.include?(name))
+            [field.name.to_sym, name]
+          end.freeze
+          tool.mcp_output_column_names = settings.fetch(:readback_columns, fields.keys)
+        end
+
+        def write_fields(tool, action, override)
+          if override
+            tool.mcp_write_columns = tool.active_scaffold_config.build_action_columns(action, override)
+          end
+          # Tool schemas are shared. Check per-record permissions when assigning the request.
+          names = override || action.columns.visible_columns_names(skip_authorization: true)
+          names.filter_map do |name|
+            field = field_for(tool, name)
+            raise ArgumentError, "Unsupported writable column: #{name}" if !field && override
+
+            [name, field] if field
+          end.to_h
+        end
+
+        def field_for(tool, name)
+          core = tool.active_scaffold_config
+          association = core.model.reflect_on_association(name)
+          return if association && !association.belongs_to?
+
+          key = association ? association.foreign_key : name
+          field = core._columns_hash[key.to_s]
+          return unless field
+          return if reserved_argument?(tool, field.name.to_sym)
+
+          field
+        end
+
+        def reserved_argument?(tool, name)
+          model = tool.active_scaffold_config.model
+          reserved = %i[id expected_version operation_id created_at updated_at] + [model.primary_key.to_sym]
+          reserved << model.locking_column.to_sym if model.respond_to?(:locking_column)
+          reserved.include?(name) || tool.method_defined?(name) || tool.private_method_defined?(name)
+        end
+
+        def add_property(tool, field, required)
+          options = schema_options(field)
+          type = options[:type]
+          options[:type] = [type, 'null'] if field.null && !required
+          tool.property field.name, **options, description: field.name.humanize, required: required
+          # ActionMCP maps JSON Schema union types to strings by default.
+          tool.attribute field.name, {'number' => :float}.fetch(type, type.to_sym) if options[:type].is_a?(Array)
+        end
+
+        def tool_resource_name(mcp_config)
+          super.singularize
+        end
+
+        def tool_resource_label(mcp_config, settings)
+          super.singularize
+        end
+      end
+    end
+  end
+end

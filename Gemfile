@@ -12,3 +12,5 @@ group :lint do
   gem 'rubocop-performance', require: false
   gem 'rubocop-rails', require: false
 end
+
+gem 'sqlite3', '~> 2.0', group: :test

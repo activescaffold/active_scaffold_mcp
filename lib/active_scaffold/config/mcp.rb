@@ -128,7 +128,7 @@ module ActiveScaffold
         def normalize_setting(name, value)
           case name
           when :description, :label, :name then value.to_s
-          when :columns, :lookup_columns then normalize_names(value)
+          when :columns, :lookup_columns, :readback_columns, :required_columns then normalize_names(value)
           when :filter_columns then value.is_a?(Hash) ? normalize_operator_map(value) : normalize_names(value)
           when :filter_column_sets then normalize_filter_column_sets(value)
           when :filters then all?(value) ? :all : normalize_names(value)

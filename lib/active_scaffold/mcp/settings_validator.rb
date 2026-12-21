@@ -5,7 +5,7 @@ module ActiveScaffold
     class SettingsValidator
       class InvalidSetting < ArgumentError; end
 
-      COLUMN_SETTING = %i[columns].freeze
+      WRITE_COLUMNS = %i[columns readback_columns required_columns].freeze
       COMMON_SETTINGS = %i[description label modules name presenter presenter_modules].freeze
       LIST_SETTINGS = %i[columns filter_columns filter_column_sets filters search].freeze
       SHOW_SETTINGS = %i[columns lookup_columns].freeze
@@ -53,12 +53,16 @@ module ActiveScaffold
         SHOW_SETTINGS.include?(setting)
       end
 
-      def valid_settings_for_create?(setting, _value)
-        COLUMN_SETTING.include?(setting)
+      def valid_settings_for_create?(setting, value)
+        return [true, false].include?(value) if setting == :idempotent
+
+        WRITE_COLUMNS.include?(setting)
       end
 
-      def valid_settings_for_update?(setting, _value)
-        COLUMN_SETTING.include?(setting)
+      def valid_settings_for_update?(setting, value)
+        return [true, false, :auto, :required].include?(value) if setting == :optimistic_lock
+
+        valid_settings_for_create?(setting, value)
       end
 
       def valid_settings_for_delete?(_setting, _value)

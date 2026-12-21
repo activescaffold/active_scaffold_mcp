@@ -25,6 +25,11 @@ module ActiveScaffold
     autoload :ShowTool, 'active_scaffold/mcp/show_tool'
     autoload :ListViewsTool, 'active_scaffold/mcp/list_views_tool'
     autoload :ShowToolGenerator, 'active_scaffold/mcp/show_tool_generator'
+    autoload :IdempotentWrite, 'active_scaffold/mcp/idempotent_write'
+    autoload :Operation, 'active_scaffold/mcp/operation'
+    autoload :Versioning, 'active_scaffold/mcp/versioning'
+    autoload :WriteTool, 'active_scaffold/mcp/write_tool'
+    autoload :WriteToolGenerator, 'active_scaffold/mcp/write_tool_generator'
     autoload :VERSION, 'active_scaffold/mcp/version'
 
     class << self

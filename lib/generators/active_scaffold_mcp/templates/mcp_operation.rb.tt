@@ -1,0 +1,5 @@
+# frozen_string_literal: true
+
+class <%= 'mcp_operation'.camelize %> < ApplicationRecord
+  include ActiveScaffold::MCP::Operation
+end
