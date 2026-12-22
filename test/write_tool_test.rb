@@ -31,6 +31,10 @@ class WriteWidget < ApplicationRecord
     name != 'locked'
   end
 
+  def authorized_for_publish?
+    name != 'restricted'
+  end
+
   def note_authorized_for_update?
     name != 'restricted'
   end
@@ -54,6 +58,14 @@ class TimestampWidget < ApplicationRecord
 end
 
 class PlainWidget < ApplicationRecord
+end
+
+class ActiveScaffold::Config::SubmitWidget < ActiveScaffold::Config::Form
+  self.crud_type = :create
+end
+
+class ActiveScaffold::Config::Publish < ActiveScaffold::Config::Form
+  self.crud_type = :update
 end
 
 class WriteToolTest < Minitest::Test
@@ -126,6 +138,70 @@ class WriteToolTest < Minitest::Test
     assert_nil payload(update.call(id: widget.id, note: nil)).fetch('record').fetch('note')
     assert_equal 'sample', widget.reload.name
     assert_nil widget.note
+  end
+
+  def test_only_updates_require_a_changed_field
+    @core = scaffold(:timestamp_widget, [:name])
+    create, update = generate(create: [:name], update: [:name])
+    assert_operator create, :<, ActiveScaffold::MCP::CreateTool
+    assert_operator update, :<, ActiveScaffold::MCP::UpdateTool
+
+    id = payload(create.call).fetch('record').fetch('id')
+    assert_error(update.call(id:), 'Provide at least one field to update')
+  end
+
+  def test_write_defaults_use_plugin_crud_types_and_form_columns
+    @core.actions.add :submit_widget, :publish
+    @core.submit_widget.columns = %i[name score]
+    @core.publish.columns = [:state]
+    extension = Module.new do
+      def before_create_save(record)
+        record.note = action_name
+      end
+    end
+    show, submit, publish = generate(show: [:name], submit_widget: {modules: [extension]},
+                                     publish: {optimistic_lock: :required})
+    assert_operator submit, :<, ActiveScaffold::MCP::CreateTool
+    assert_equal ['name'], submit.input_schema[:required]
+    assert_equal 0, submit.input_schema.dig(:properties, 'score', :exclusiveMinimum)
+    assert_operator publish, :<, ActiveScaffold::MCP::UpdateTool
+    assert_equal 'publish_write_widget', publish.tool_name
+    assert_equal %w[id expected_version state], publish.input_schema[:properties].keys
+
+    result = payload(submit.call(name: 'sample', score: 2))
+    widget = WriteWidget.sole
+    assert_equal 'submit_widget', widget.note
+    assert_equal 2, widget.score
+    version = payload(show.call(id: widget.id)).fetch('version')
+    assert_equal result.fetch('version'), version
+    assert_predicate publish.call(id: widget.id, state: 'published'), :error?
+    payload(publish.call(id: widget.id, state: 'published', expected_version: version))
+    assert_predicate widget.reload, :state_published?
+    restricted = WriteWidget.create!(name: 'restricted')
+    assert_error(publish.call(id: restricted.id, state: 'published', expected_version: 0), 'No accessible record found')
+  end
+
+  def test_custom_write_can_skip_field_validation_and_reuse_authorized_version_check
+    extension = Module.new do
+      protected
+
+      def perform_write
+        load_record_for_update(crud_type: :update, action: :publish)
+        self.successful = @record.update(state: :published)
+      end
+    end
+    @core.actions << :publish
+    @core.publish.columns = [:state]
+    publish = generate(publish: {modules: [extension]}).sole
+    publish.skip_callback :validate, :before, :at_least_one_update
+
+    widget = WriteWidget.create!(name: 'sample', state: :draft)
+    restricted = WriteWidget.create!(name: 'restricted', state: :draft)
+    assert_error(publish.call(id: restricted.id), 'No accessible record found')
+    assert_predicate restricted.reload, :state_draft?
+    assert_error(publish.call(id: widget.id, expected_version: 1), 'VERSION_CONFLICT')
+    assert_predicate widget.reload, :state_draft?
+    assert_equal 'published', payload(publish.call(id: widget.id, expected_version: 0)).dig('record', 'state')
   end
 
   def test_scoped_updates_and_authorization
@@ -389,6 +465,15 @@ class WriteToolTest < Minitest::Test
     assert_equal 4, properties.dig('code', :maxLength)
     assert_equal ['published'], properties.dig('state', :enum)
     assert_equal 'string', properties.dig('state', :type)
+  end
+
+  def test_explicit_mcp_columns_support_an_empty_scaffold_form
+    @core.create.columns = []
+    @core.update.columns = []
+    create, update = generate(create: [:name], update: [:note])
+    id = payload(create.call(name: 'sample')).fetch('record').fetch('id')
+    payload(update.call(id:, note: 'saved'))
+    assert_equal 'saved', WriteWidget.find(id).note
   end
 
   def test_explicit_mcp_columns_replace_form_columns_for_schema_assignment_and_readback

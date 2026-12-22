@@ -29,6 +29,8 @@ module ActiveScaffold
     autoload :Operation, 'active_scaffold/mcp/operation'
     autoload :Versioning, 'active_scaffold/mcp/versioning'
     autoload :WriteTool, 'active_scaffold/mcp/write_tool'
+    autoload :CreateTool, 'active_scaffold/mcp/create_tool'
+    autoload :UpdateTool, 'active_scaffold/mcp/update_tool'
     autoload :WriteToolGenerator, 'active_scaffold/mcp/write_tool_generator'
     autoload :VERSION, 'active_scaffold/mcp/version'
 

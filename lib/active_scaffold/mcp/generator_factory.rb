@@ -22,7 +22,8 @@ module ActiveScaffold
         @registration_position = 0
         register ActiveScaffold::MCP::ListToolGenerator, actions: :list
         register ActiveScaffold::MCP::ShowToolGenerator, actions: :show
-        register ActiveScaffold::MCP::WriteToolGenerator, actions: %i[create update]
+        register_default ActiveScaffold::MCP::WriteToolGenerator, crud_type: :create, columns: true
+        register_default ActiveScaffold::MCP::WriteToolGenerator, crud_type: :update, columns: true
       end
 
       def register(generator, actions:)
@@ -49,7 +50,8 @@ module ActiveScaffold
       def generate_tools_for(controller_class, mcp_config)
         exposed_action_names(mcp_config).flat_map do |action_name|
           action_config, custom = action_config_for(mcp_config.core, action_name)
-          generator = generator_for(action_name, action_config, custom: custom)
+          settings = mcp_config.settings_for(action_name)
+          generator = generator_for(action_name, action_config, custom:, settings:)
           unless generator
             raise GeneratorNotFound,
                   "no MCP tool generator registered for #{controller_class.name}##{action_name}"
@@ -61,7 +63,7 @@ module ActiveScaffold
             action_name: action_name,
             action_config: action_config,
             mcp_config: mcp_config,
-            settings: mcp_config.settings_for(action_name)
+            settings:
           )
           Array(result).compact
         end
@@ -93,7 +95,7 @@ module ActiveScaffold
         [action_config, false]
       end
 
-      def generator_for(action_name, action_config, custom:)
+      def generator_for(action_name, action_config, custom:, settings:)
         explicit_generator = @action_generators[action_name.to_sym]
         return explicit_generator if explicit_generator
 
@@ -108,7 +110,7 @@ module ActiveScaffold
           matching_rule(
             @crud_rules,
             crud_type: value_for(action_config, :crud_type)&.to_sym,
-            columns: columns?(action_config)
+            columns: columns?(action_config) || settings[:columns].present?
           )
         end
       end

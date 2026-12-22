@@ -15,13 +15,14 @@ module ActiveScaffold
             raise ArgumentError, 'write tools require a single primary key'
           end
 
-          Class.new(WriteTool).tap do |tool|
+          crud_type = action_config.crud_type.to_sym
+          Class.new(crud_type == :create ? CreateTool : UpdateTool).tap do |tool|
+            tool.mcp_crud_type = crud_type
             configure_tool_class(tool, controller_class:, action_name:, core_config:, mcp_config:, settings:)
             tool.description(settings[:description] || "#{tool.title}. Omitted fields keep their values.")
             tool.read_only false
             tool.destructive false
-            tool.mcp_version_column = Versioning.column_for(mcp_config)
-            configure_action(tool, action_name, mcp_config, settings)
+            configure_action(tool, mcp_config, settings)
             add_fields(tool, action_config, settings)
             include_extensions(tool, settings)
             tool.prepend IdempotentWrite if settings[:idempotent]
@@ -30,15 +31,17 @@ module ActiveScaffold
 
         private
 
-        def configure_action(tool, action_name, config, settings)
+        def configure_action(tool, config, settings)
           if config.core.actions.include?(:show) && (show = config.settings_for(:show))
             tool.mcp_readback_tool = show[:name] || "show_#{tool_resource_name(config)}"
           end
-          if action_name == :create
+          if tool.mcp_crud_type == :create
+            tool.mcp_version_column = Versioning.column_for(config)
             tool.include ActiveScaffold::Actions::Create
             return
           end
 
+          tool.mcp_version_column = Versioning.column_for(config, settings)
           tool.include ActiveScaffold::Actions::Update
           columns = config.core._columns_hash
           tool.property :id, **schema_options(columns.fetch(config.core.model.primary_key.to_s)),
@@ -76,7 +79,7 @@ module ActiveScaffold
 
         def default_required_columns(tool, names)
           # Partial updates can omit fields whose existing values satisfy the model.
-          return [] unless tool.mcp_action_name == :create
+          return [] unless tool.mcp_crud_type == :create
 
           columns = tool.active_scaffold_config.columns
           names.select { |name| columns[name]&.required?(:create) }
@@ -85,6 +88,9 @@ module ActiveScaffold
         def write_fields(tool, action, override)
           if override
             tool.mcp_write_columns = tool.active_scaffold_config.build_action_columns(action, override)
+          elsif tool.mcp_action_name != tool.mcp_crud_type
+            # The standard save methods pass the create/update form, even for plugin actions.
+            tool.mcp_write_columns = action.columns
           end
           # Tool schemas are shared. Check per-record permissions when assigning the request.
           names = override || action.columns.visible_columns_names(skip_authorization: true)

@@ -9,10 +9,18 @@ module ActiveScaffold
         class_attribute :mcp_version_column, instance_accessor: false
       end
 
-      def self.column_for(config)
-        return unless config.core.actions.include?(:update)
+      # Readback needs a version when any exposed update form uses locking.
+      def self.update_settings(config)
+        config.core.actions.each do |name|
+          next unless config.exposed?(name) && config.core[name]&.crud_type == :update
 
-        settings = config.settings_for(:update)
+          settings = config.settings_for(name)
+          return settings unless settings[:optimistic_lock] == false
+        end
+        nil
+      end
+
+      def self.column_for(config, settings = update_settings(config))
         return unless settings && settings[:optimistic_lock] != false
 
         model = config.core.model

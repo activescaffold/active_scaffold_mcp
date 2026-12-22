@@ -587,6 +587,17 @@ class ActiveScaffoldMCPTest < Minitest::Test
     assert_empty factory.generate_tools_for(Class.new, mcp_config)
   end
 
+  def test_explicit_and_later_default_generators_override_write_defaults
+    factory = ActiveScaffold::MCP::GeneratorFactory.new
+    factory.register(generator_returning(:publish_tool), actions: :publish)
+    factory.register_default(generator_returning(:form_tool), crud_type: :update, columns: true)
+    core = generator_factory_core(publish: generator_factory_action_config(:update, [:state]),
+                                  update: generator_factory_action_config(:update, [:name]))
+    config = generator_factory_mcp_config(core, publish: {}, update: {})
+
+    assert_equal %i[publish_tool form_tool], factory.generate_tools_for(Class.new, config)
+  end
+
   def test_generator_factory_selects_most_specific_crud_rule
     factory = ActiveScaffold::MCP::GeneratorFactory.new
     factory.register_default(generator_returning(:generic_tool))
@@ -2670,7 +2681,11 @@ class ActiveScaffoldMCPTest < Minitest::Test
   end
 
   def list_mcp_config(core, name: nil, label: nil)
-    Struct.new(:core, :name, :label).new(
+    Struct.new(:core, :name, :label) do
+      def exposed?(_action)
+        false
+      end
+    end.new(
       core,
       name || core.model.model_name.route_key,
       label || core.model.model_name.human(count: 2)

@@ -554,14 +554,10 @@ actions or selected from action metadata:
 ActiveScaffold.defaults do |config|
   factory = config.mcp.tool_generator
 
-  factory.register(ListToolGenerator, actions: :list)
-  factory.register(ShowToolGenerator, actions: %i[show details])
+  factory.register(DuplicateToolGenerator, actions: :duplicate)
 
-  factory.register_default(
-    FormToolGenerator,
-    crud_type: :create,
-    columns: true
-  )
+  # Replace the built-in default for create forms, including :create.
+  factory.register_default(FormToolGenerator, crud_type: :create, columns: true)
 
   factory.register_custom(
     DestructiveActionToolGenerator,
@@ -586,11 +582,30 @@ def self.generate_tool_for(
 end
 ```
 
-The factory uses `generate_tools_for`.
+The factory's `generate_tools_for` method checks exact registrations first.
+The built-in exact registrations are `ListToolGenerator` for `:list` and
+`ShowToolGenerator` for `:show`. Use `register` to choose a generator for a
+specific action.
 
-The built-in `ListToolGenerator` is registered explicitly for `:list`, and
-`ShowToolGenerator` is registered for `:show`. The list generator
-generates a read-only subclass of `ActiveScaffold::MCP::ListTool`. The base list
+For actions without an exact registration, the factory checks `register_custom`
+rules for custom actions and `register_default` rules for other scaffold actions.
+The most specific matching rule wins. Ties go to the last registered rule.
+
+The factory registers `WriteToolGenerator` as the default for scaffold actions
+with `crud_type: :create` or `crud_type: :update` and columns supplied by the
+form or MCP configuration. This includes plugin forms. The CRUD type selects
+`CreateTool` or `UpdateTool` and the corresponding validation context. The
+action keeps its own name, columns, permissions and locking settings.
+
+By default these tools run the standard ActiveScaffold create or update flow.
+Use `modules:` to customize callbacks or override `perform_write` inside the
+write transaction. For example, an update form can call
+`load_record_for_update` to load and authorize `@record` and check its version
+before applying its own operation. Register a dedicated generator when an
+action needs a different input schema.
+
+The list generator builds a read-only subclass of
+`ActiveScaffold::MCP::ListTool`. The base list
 tool reuses ActiveScaffold's `do_list` and owns execution, pagination,
 authorization, and result serialization. The generator builds the concrete
 tool metadata, input schema, parameter mappings, and configured extensions.

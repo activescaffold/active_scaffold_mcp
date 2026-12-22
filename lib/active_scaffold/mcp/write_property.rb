@@ -14,10 +14,10 @@ module ActiveScaffold
         column = columns[name]
         @schema[:format] = 'uuid' if field.column.type == :uuid
         @schema[:format] ||= FORM_FORMATS[column.form_ui]
-        @constraints = column.constraints(tool.mcp_action_name)
+        @constraints = column.constraints(tool.mcp_crud_type)
         # A belongs_to argument may have separate validations on its foreign key.
         foreign_key = columns[field.argument] unless field.collection || name == field.argument
-        @value_constraints = foreign_key ? foreign_key.constraints(tool.mcp_action_name) : @constraints
+        @value_constraints = foreign_key ? foreign_key.constraints(tool.mcp_crud_type) : @constraints
       end
 
       def install(required, overrides)
