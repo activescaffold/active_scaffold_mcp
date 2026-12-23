@@ -34,29 +34,9 @@ A zero limit is count-only (or `null` when `associated_number` is disabled).
 Singular polymorphic associations also include their human model name as
 `model`.
 
-Configure the actions that may become MCP tools in the controller:
+## Registering tools
 
-```ruby
-active_scaffold :ticket do |config|
-  config.mcp.actions = {
-    list: {
-      columns: %i[id subject status customer_id],
-      filter_columns: {
-        id: %i[equal in between],
-        status: %i[equal in]
-      },
-      filters: %i[open overdue]
-    },
-    show: {
-      columns: %i[subject status description],
-      lookup_columns: %i[case_number]
-    },
-    update: {columns: %i[status description]}
-  }
-end
-```
-
-The same configuration can be written with the per-action DSL:
+Use `expose` to register each tool in a controller.
 
 ```ruby
 active_scaffold :ticket do |config|
@@ -67,15 +47,16 @@ active_scaffold :ticket do |config|
                     columns: %i[id subject status customer_id],
                     filter_columns: {status: %i[equal in]},
                     filters: %i[open overdue]
-  config.mcp.show.columns = %i[id subject status description]
-  config.mcp.show.lookup_columns = %i[case_number]
+  config.mcp.expose :show,
+                    columns: %i[id subject status description],
+                    lookup_columns: %i[case_number]
+  config.mcp.expose :update, columns: %i[status description]
 end
 ```
 
 `config.mcp.name` is the stable resource name shared by its generated tools.
 When omitted, it uses `model.model_name.route_key`. Generators prefix it with
-their action, producing names such as `list_support_tickets`; future action
-generators can use the same value for names such as `show_support_ticket`.
+their action, producing names such as `list_support_tickets` and `show_support_ticket`.
 
 `config.mcp.label` is the human-facing resource label shared by exposed
 actions. Like ActiveScaffold's list label, it falls back to
@@ -126,23 +107,78 @@ active_scaffold :customer do |config|
 end
 ```
 
-Set `config.mcp.actions = :all` to expose all enabled ActiveScaffold actions.
-No actions are exposed by default. The configured tool generator is called when
-the MCP action module is included in the controller.
+### Action defaults and exposure
 
-Common actions can be exposed globally:
+Action accessors such as `config.mcp.update` configure defaults for every tool
+that uses that action. Only `expose` registers tools. The generator runs when
+the MCP action module is included in the controller.
 
 ```ruby
 ActiveScaffold.defaults do |config|
-  config.mcp.expose :list do |action|
-    action.filter_columns = {id: %i[equal in]}
-  end
+  config.mcp.list.filter_columns = {id: %i[equal in]}
+  config.mcp.update.optimistic_lock = :required
+  config.mcp.expose :list
   config.mcp.expose :show
 end
 ```
 
-Controller-specific custom actions should be exposed in that controller's
-`active_scaffold` block.
+Each controller inherits its own copy of the global defaults and registrations.
+This example exposes list and show wherever those actions and MCP are enabled.
+Controllers opt into update separately. Use `config.mcp.expose :all` to register
+all enabled actions. Each one needs a matching generator.
+
+Controller action defaults override global action defaults. Explicit tool
+settings take precedence over both, including when set in an `expose` block.
+Each setting replaces the whole inherited value. To extend a list of modules,
+use `config.mcp.list.modules = Array(config.mcp.list.modules) | [MyFilter]`.
+
+### Multiple tools for one action
+
+```ruby
+active_scaffold :desk_case do |config|
+  config.mcp.update.readback_columns = %i[id summary updated_at]
+  config.mcp.expose :update,
+                    columns: %i[summary description user],
+                    modules: DeskCaseMCPUpdate
+  config.mcp.expose :update,
+                    name: :dispatch_desk_case,
+                    columns: %i[summary description user skill_type sla],
+                    description: "Dispatch a support ticket",
+                    modules: DeskCaseMCPDispatch,
+                    idempotent: true
+end
+```
+
+Both tools use the same ActiveScaffold update permissions and save logic. Each
+has its own schema, description, modules, locking mode and idempotency setting.
+The example assumes the operation store described under Optional idempotency.
+
+The registration key is the explicit `name` or, when omitted, the action name.
+Pass `name:` when calling `expose`. Calling `expose` again with the
+same action and optional name preserves its settings for a block to edit.
+Supplying additional options replaces its explicit settings. Registration keys
+and generated tool names must be unique within a controller.
+
+```ruby
+config.mcp.settings_for(:update)                # settings for the unnamed registration
+config.mcp.settings_for(:dispatch_desk_case)    # settings for the named registration
+config.mcp.setting_for(:dispatch_desk_case, :description)
+config.mcp.each_tool do |key, action_name, settings|
+  # Inspect each registration enabled in this scaffold.
+end
+```
+
+Use `setting_for(key, setting)` to read one value and `settings_for(key)` to
+read all effective settings for a registration. Both return `nil` for a missing
+registration. An action accessor such as `config.mcp.update` reads the action
+defaults even when a tool overrides them.
+
+During configuration, reads return independent copies. Tool generation resolves
+and deeply freezes each registration's settings. Repeated reads then return the
+same frozen values. Set options before generation and treat the settings passed
+to custom generators as read-only. Rails development reloads build a fresh
+cache for each reloaded controller. Regenerating tools from an unchanged
+controller reuses its cache.
 
 Controller behavior that must also apply to an MCP tool should live in a shared
 module. Include it in the controller and configure it for the action:
@@ -483,8 +519,8 @@ The response contains the reloaded `record` with its primary key and the
 readable fields in `readback_columns` (defaults to the write columns). Use
 `readback_columns: []` for just the key. If the record cannot be read, the
 response only confirms success. When show is exposed and the key is readable,
-`readback` identifies the show tool, honoring its configured name. For example,
-a successful create can return the following JSON.
+`readback` identifies the unnamed show registration if present, otherwise
+the first named show tool. A successful create can return the following JSON.
 
 ```json
 {
@@ -498,8 +534,10 @@ a successful create can return the following JSON.
 
 By default (`optimistic_lock: :auto`), updates accept an optional
 `expected_version` when the model has an Active Record locking column
-(normally `lock_version`) or, failing that, `updated_at`. Show and write results
-include the readable `version`. Pass it back unchanged. Timestamp versions use
+(normally `lock_version`) or, failing that, `updated_at`. Show and create results
+include the readable `version` if any enabled update tool uses locking. Update
+results use that tool's own locking setting. Pass the version back unchanged.
+Timestamp versions use
 UTC with microsecond precision and only detect changes that advance the stored
 timestamp. The tool checks the version on the scoped row under a database lock
 inside the update transaction. A mismatch returns `VERSION_CONFLICT`.
@@ -730,6 +768,18 @@ contains one record:
 For example, an `in` comparator creates `<column>_in`, while `between` creates
 `<column>_from` and `<column>_to`. These are translated back to the parameter
 shape consumed by ActiveScaffold's `conditions_from_params`.
+
+## Upgrading from 0.1.x
+
+- Replace `actions=` or `exposed_actions=` with one `expose` call per action.
+  To register all enabled actions, use `config.mcp.expose :all`.
+- Action accessors now only set defaults. If you relied on setting
+  `config.mcp.list.columns` to register the list tool, add `config.mcp.expose :list`.
+- Move `tool.name = ...` out of the block and pass the name directly to
+  `expose`, as in `config.mcp.expose :list, name: :search_support_tickets`.
+- Replace `exposed?` checks with `each_tool`. For example, to check whether
+  any enabled tool uses the list action, use
+  `config.mcp.each_tool.any? { |_key, action, _settings| action == :list }`.
 
 ## Development
 

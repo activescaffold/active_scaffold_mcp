@@ -48,6 +48,7 @@ module ActiveScaffold
         return [] unless generator
 
         generated_controller_names << controller_class.name if controller_class.name.present?
+        action_config.finalize_tool_settings! if action_config.respond_to?(:finalize_tool_settings!)
         generator.generate_tools_for(controller_class, action_config).tap do |tools|
           generated_tool_classes.merge(Array(tools).compact)
         end

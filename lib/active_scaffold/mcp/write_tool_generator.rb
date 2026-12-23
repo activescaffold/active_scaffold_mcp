@@ -31,17 +31,28 @@ module ActiveScaffold
 
         private
 
-        def configure_action(tool, config, settings)
-          if config.core.actions.include?(:show) && (show = config.settings_for(:show))
-            tool.mcp_readback_tool = show[:name] || "show_#{tool_resource_name(config)}"
+        def readback_tool_name(config)
+          named_show = nil
+          config.each_tool_key do |key, action|
+            next unless action == :show
+
+            name = config.setting_for(key, :name)
+            return "show_#{tool_resource_name(config)}" unless name
+
+            named_show ||= name
           end
+          named_show
+        end
+
+        def configure_action(tool, config, settings)
+          tool.mcp_readback_tool = readback_tool_name(config)
           if tool.mcp_crud_type == :create
-            tool.mcp_version_column = Versioning.column_for(config)
+            tool.mcp_version_column = Versioning.readback_column_for(config)
             tool.include ActiveScaffold::Actions::Create
             return
           end
 
-          tool.mcp_version_column = Versioning.column_for(config, settings)
+          tool.mcp_version_column = Versioning.column_for(config, settings[:optimistic_lock])
           tool.include ActiveScaffold::Actions::Update
           columns = config.core._columns_hash
           tool.property :id, **schema_options(columns.fetch(config.core.model.primary_key.to_s)),

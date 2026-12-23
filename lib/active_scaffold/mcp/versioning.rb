@@ -10,25 +10,26 @@ module ActiveScaffold
       end
 
       # Readback needs a version when any exposed update form uses locking.
-      def self.update_settings(config)
-        config.core.actions.each do |name|
-          next unless config.exposed?(name) && config.core[name]&.crud_type == :update
+      def self.readback_column_for(config)
+        config.each_tool_key do |key, action|
+          next unless config.core.actions.include?(action) && config.core[action]&.crud_type == :update
 
-          settings = config.settings_for(name)
-          return settings unless settings[:optimistic_lock] == false
+          locking = config.setting_for(key, :optimistic_lock)
+          column = column_for(config, locking)
+          return column if column
         end
         nil
       end
 
-      def self.column_for(config, settings = update_settings(config))
-        return unless settings && settings[:optimistic_lock] != false
+      def self.column_for(config, locking)
+        return if locking == false
 
         model = config.core.model
         columns = config.core._columns_hash
         locking_column = model.respond_to?(:locking_column) ? model.locking_column : 'lock_version'
         return locking_column.to_sym if columns.key?(locking_column.to_s)
         return :updated_at if columns.key?('updated_at')
-        return if [nil, :auto].include?(settings[:optimistic_lock])
+        return if [nil, :auto].include?(locking)
 
         raise ArgumentError, "No locking column or updated_at for #{model.name}"
       end

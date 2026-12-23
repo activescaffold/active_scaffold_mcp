@@ -258,21 +258,15 @@ class ActiveScaffoldMCPTest < Minitest::Test
     core = Struct.new(:model_id).new(:customers)
     config = ActiveScaffold::Config::MCP.new(core)
 
-    refute config.exposed?(:list)
+    assert_nil config.settings_for(:list)
 
-    config.actions = {
-      list: {
-        columns: %i[id name status],
-        filter_columns: {id: :in, status: %i[equal in]},
-        filters: %i[open overdue]
-      },
-      show: %i[id name status]
-    }
+    config.expose :list, columns: %i[id name status],
+                         filter_columns: {id: :in, status: %i[equal in]},
+                         filters: %i[open overdue]
+    config.expose :show, %i[id name status]
     config.expose(:update, columns: %i[name status])
 
-    assert config.exposed?(:list)
-    refute config.exposed?(:delete)
-    assert config.exposed?(:update)
+    assert_nil config.settings_for(:delete)
     assert_equal %i[id name status], config.settings_for(:list)[:columns]
     assert_equal({id: :in, status: %i[equal in]}, config.settings_for(:list)[:filter_columns])
     assert_equal %i[open overdue], config.settings_for(:list)[:filters]
@@ -341,16 +335,18 @@ class ActiveScaffoldMCPTest < Minitest::Test
                   label: :Tickets,
                   description: :'Search the support ticket queue'
 
-    assert_equal 'list_tickets', config.list.name
-    assert_equal 'Tickets', config.list.label
-    assert_equal 'Search the support ticket queue', config.list.description
-    assert_raises(ActiveScaffold::MCP::SettingsValidator::InvalidSetting) do
-      config.show.name = ''
-    end
+    assert_nil config.settings_for(:list)
+    settings = config.settings_for('list_tickets')
+    assert_equal 'list_tickets', settings[:name]
+    assert_equal 'Tickets', settings[:label]
+    assert_equal 'Search the support ticket queue', settings[:description]
+    assert_raises(ActiveScaffold::MCP::SettingsValidator::InvalidSetting) { config.expose :show, name: '' }
+    assert_raises(ArgumentError) { config.show.name = 'renamed' }
+    assert_raises(ArgumentError) { config.expose(:show) { |tool| tool.name = 'renamed' } }
   end
 
-  def test_per_action_dsl_writes_to_actions_hash
-    core = Struct.new(:model_id).new(:customers)
+  def test_per_action_dsl_sets_defaults_without_exposing_tools
+    core = generator_factory_core(list: nil, show: nil)
     config = ActiveScaffold::Config::MCP.new(core)
 
     config.list.columns = %i[id name]
@@ -359,8 +355,11 @@ class ActiveScaffoldMCPTest < Minitest::Test
     config.show.columns = %i[id name description]
     config.show.lookup_columns = %i[case_number]
 
-    assert_equal %i[id name], config.actions.dig(:list, :columns)
-    assert_equal :all, config.actions.dig(:list, :filters)
+    assert_empty config.each_tool.to_a
+    assert_nil config.settings_for(:list)
+    assert_nil config.settings_for(:show)
+    assert_equal %i[id name], config.list.columns
+    assert_equal :all, config.list.filters
     assert_equal false, config.list.search
     assert_equal %i[id name description], config.show.columns
     assert_equal %i[case_number], config.show.lookup_columns
@@ -380,7 +379,7 @@ class ActiveScaffoldMCPTest < Minitest::Test
     ActiveScaffold::Config::MCP.settings_validator = validator_class
     core = Struct.new(:model_id).new(:customers)
     config = ActiveScaffold::Config::MCP.new(core)
-    config.actions = {publish: {}}
+    config.expose :publish
 
     config.publish.notify = true
     assert config.publish.notify
@@ -395,7 +394,8 @@ class ActiveScaffoldMCPTest < Minitest::Test
   def test_unknown_custom_action_accepts_settings_by_default
     core = Struct.new(:model_id).new(:customers)
     config = ActiveScaffold::Config::MCP.new(core)
-    config.actions = {archive: {retention_days: 30}}
+    config.expose :archive
+    config.archive.retention_days = 30
 
     assert_equal 30, config.archive.retention_days
   end
@@ -411,50 +411,75 @@ class ActiveScaffoldMCPTest < Minitest::Test
 
     assert_instance_of ActiveScaffold::MCP::ActionConfig, returned_config
     assert_equal :sepa_mandate, returned_config.action_name
-    assert config.exposed?(:sepa_mandate)
-    assert_equal %i[account creditor_identifier], config.actions.dig(:sepa_mandate, :columns)
-    assert_equal 'Create a SEPA mandate', config.actions.dig(:sepa_mandate, :description)
+    assert_equal %i[account creditor_identifier], config.settings_for(:sepa_mandate).fetch(:columns)
+    assert_equal 'Create a SEPA mandate', config.settings_for(:sepa_mandate).fetch(:description)
   end
 
-  def test_expose_block_configures_common_action_defaults
-    previous_actions = ActiveScaffold::Config::MCP.actions
-
-    ActiveScaffold.defaults do |config|
-      config.mcp.expose :list do |action|
-        action.columns = %i[id name]
-        action.filters = :all
+  def test_global_exposures_and_action_defaults_are_independent
+    with_mcp_defaults do |global|
+      permissions, local = Array.new(2) { Module.new }
+      ActiveScaffold.defaults do |config|
+        config.mcp.list.modules = permissions
+        config.mcp.expose :list, filters: :all
+        config.mcp.expose :show
+        config.mcp.update.optimistic_lock = :required
+        config.mcp.update.idempotent = true
       end
-    end
 
-    assert_equal %i[id name], ActiveScaffold::Config::MCP.actions.dig(:list, :columns)
-    assert_equal :all, ActiveScaffold::Config::MCP.actions.dig(:list, :filters)
-  ensure
-    ActiveScaffold::Config::MCP.actions = previous_actions
+      core = Struct.new(:model_id).new(:customers)
+      config = global.new(core)
+      assert_nil config.settings_for(:update)
+      config.list.modules = config.list.modules | [local]
+      config.show.columns = %i[id name]
+      config.update.readback_columns = [:id]
+      config.expose :update, columns: [:name]
+      config.expose :update, name: 'dispatch', idempotent: false
+      assert_equal({filters: :all, modules: [permissions, local]}, config.settings_for(:list))
+      assert_equal %i[id name], config.settings_for(:show)[:columns]
+      assert_equal({optimistic_lock: :required, idempotent: true, readback_columns: [:id], columns: [:name]},
+                   config.settings_for(:update))
+      assert_equal({optimistic_lock: :required, idempotent: false, readback_columns: [:id], name: 'dispatch'},
+                   config.settings_for(:dispatch))
+      assert_equal [permissions], global.new(core).list.modules
+      assert_nil global.new(core).show.columns
+    end
   end
 
-  def test_hash_defaults_are_validated_when_assigned
-    previous_actions = ActiveScaffold::Config::MCP.actions
-
-    assert_raises(ActiveScaffold::MCP::SettingsValidator::InvalidSetting) do
-      ActiveScaffold::Config::MCP.actions = {show: {filters: :all}}
+  def test_named_tool_block_uses_action_validation_and_isolated_settings
+    with_mcp_defaults do |global|
+      global.list.columns = [:id]
+      global.expose :list, name: :tickets do |tool|
+        tool.filter_columns = {status: [:equal]}
+      end
+      config = global.new(Struct.new(:model_id).new(:customers))
+      config.expose :list, name: 'tickets' do |tool|
+        assert_equal :list, tool.action_name
+        assert_equal [:id], tool.columns
+        tool.columns = tool.columns | [:name]
+        assert_raises(ActiveScaffold::MCP::SettingsValidator::InvalidSetting) { tool.lookup_columns = [:name] }
+      end
+      config.expose :list, name: :other
+      settings = config.settings_for(:tickets)
+      settings[:filter_columns][:status] << :in
+      assert_equal %i[id name], config.settings_for(:tickets)[:columns]
+      assert_equal [:equal], config.settings_for(:tickets).dig(:filter_columns, :status)
+      assert_equal [:id], config.settings_for(:other)[:columns]
+      assert_equal [:id], global.settings_for(:tickets)[:columns]
+      assert_nil global.settings_for(:other)
     end
-  ensure
-    ActiveScaffold::Config::MCP.actions = previous_actions
   end
 
-  def test_controller_config_deep_copies_global_actions
-    previous_actions = ActiveScaffold::Config::MCP.actions
-    ActiveScaffold::Config::MCP.actions = {
-      list: {filter_columns: {status: %i[equal]}}
-    }
-    core = Struct.new(:model_id).new(:customers)
-    config = ActiveScaffold::Config::MCP.new(core)
-
-    config.actions.dig(:list, :filter_columns, :status) << :in
-
-    assert_equal %i[equal], ActiveScaffold::Config::MCP.actions.dig(:list, :filter_columns, :status)
-  ensure
-    ActiveScaffold::Config::MCP.actions = previous_actions
+  def test_registration_conflicts_and_removed_setters
+    config = ActiveScaffold::Config::MCP.new(Struct.new(:model_id).new(:customers))
+    [config, ActiveScaffold::Config::MCP].each do |owner|
+      refute_respond_to owner, :actions=
+      refute_respond_to owner, :exposed_actions=
+    end
+    config.expose :update
+    assert_raises(ArgumentError) { config.expose :show, name: :update }
+    assert_raises(ArgumentError) { config.expose :update, name: :all }
+    assert_equal({}, config.settings_for(:update))
+    assert_nil config.settings_for(:show)
   end
 
   def test_resolved_settings_validator_is_cached
@@ -479,11 +504,11 @@ class ActiveScaffoldMCPTest < Minitest::Test
     ActiveScaffold::Config::MCP.filter_columns_sets = {foreign_keys: :in, timestamps: :range}
     core = Struct.new(:model_id).new(:customers)
     config = ActiveScaffold::Config::MCP.new(core)
-    config.actions = {list: {columns: %i[id name]}}
+    config.expose :list, name: :tickets, columns: %i[id name]
 
     assert_equal(
       {foreign_keys: :in, timestamps: :range},
-      config.settings_for(:list)[:filter_column_sets]
+      config.settings_for(:tickets)[:filter_column_sets]
     )
   ensure
     ActiveScaffold::Config::MCP.filter_column_sets = previous_sets
@@ -502,29 +527,43 @@ class ActiveScaffoldMCPTest < Minitest::Test
   end
 
   def test_defaults_block_and_class_action_dsl
-    previous_actions = ActiveScaffold::Config::MCP.actions
-    previous_sets = ActiveScaffold::Config::MCP.filter_column_sets
+    with_mcp_defaults do |global|
+      ActiveScaffold.defaults do |config|
+        config.mcp.filter_column_sets = {foreign_keys: :in}
+        config.mcp.list.columns = %i[id name]
+      end
 
-    ActiveScaffold.defaults do |config|
-      config.mcp.filter_column_sets = {foreign_keys: :in}
-      config.mcp.list.columns = %i[id name]
+      assert_equal({foreign_keys: :in}, global.filter_column_sets)
+      assert_equal %i[id name], global.list.columns
+      assert_nil global.settings_for(:list)
     end
-
-    assert_equal({foreign_keys: :in}, ActiveScaffold::Config::MCP.filter_column_sets)
-    assert_equal %i[id name], ActiveScaffold::Config::MCP.actions.dig(:list, :columns)
-  ensure
-    ActiveScaffold::Config::MCP.actions = previous_actions
-    ActiveScaffold::Config::MCP.filter_column_sets = previous_sets
   end
 
   def test_all_actions_can_be_exposed
-    core = Struct.new(:model_id).new(:customers)
+    core = generator_factory_core(list: nil, custom_actions: {custom_action: Object.new})
     config = ActiveScaffold::Config::MCP.new(core)
 
-    config.exposed_actions = :all
+    config.expose :all
 
-    assert config.exposed?(:list)
-    assert config.exposed?(:custom_action)
+    assert_equal %i[list custom_action], config.each_tool.to_a.map(&:first)
+  end
+
+  def test_expose_all_includes_named_variants_and_respects_action_defaults
+    core = generator_factory_core(list: generator_factory_action_config(:read, [:id]),
+                                  show: generator_factory_action_config(:read, [:id]))
+    config = ActiveScaffold::Config::MCP.new(core)
+    config.expose :all, label: 'All'
+    config.list.columns = [:id]
+    config.expose :list, name: :search_widgets, label: 'Search'
+    config.expose :show, columns: [:name]
+
+    assert_equal %i[search_widgets show list], config.each_tool.to_a.map(&:first)
+    assert_equal({columns: [:id], label: 'All'}, config.settings_for(:list))
+    assert_equal({columns: [:id], label: 'Search', name: 'search_widgets'}, config.settings_for(:search_widgets))
+    assert_equal({columns: [:name], label: 'All'}, config.settings_for(:show))
+
+    config.expose :show, name: :list
+    assert_raises(ArgumentError) { config.each_tool.to_a }
   end
 
   def test_including_action_module_calls_the_tool_generator
@@ -2089,42 +2128,35 @@ class ActiveScaffoldMCPTest < Minitest::Test
   end
 
   def test_mcp_config_normalizes_edge_case_action_declarations
-    assert_equal({}, ActiveScaffold::Config::MCP.normalize_actions(nil))
-    assert_equal(
-      {list: {}, show: {}},
-      ActiveScaffold::Config::MCP.normalize_actions(%w[list show])
-    )
     assert_equal({}, ActiveScaffold::Config::MCP.normalize_operator_map(nil))
     assert_equal({}, ActiveScaffold::Config::MCP.normalize_filter_column_sets(nil))
-    assert_equal 1, ActiveScaffold::Config::MCP.send(:duplicate_setting, 1)
+    assert_equal 1, ActiveScaffold::Config::MCP.duplicate_setting(:limit, 1)
 
     error = assert_raises(ArgumentError) do
-      ActiveScaffold::Config::MCP.normalize_actions(list: :invalid)
+      ActiveScaffold::Config::MCP.expose(:list, :invalid)
     end
     assert_includes error.message, 'settings for list must be an array or hash'
 
     core = Struct.new(:model_id).new(:widgets)
     config = ActiveScaffold::Config::MCP.new(core)
-    config.actions = {list: {filter_columns: [:id]}}
+    config.expose :list, filter_columns: [:id]
     config.expose(:list)
 
     assert_equal [:id], config.settings_for(:list)[:filter_columns]
     assert_nil config.settings_for(:show)
-    assert_nil config.mcp_setting_for(:show, :columns)
+    assert_nil config.setting_for(:show, :columns)
     assert_raises(NoMethodError) { config.missing_mcp_action }
     assert_raises(NoMethodError) { ActiveScaffold::Config::MCP.missing_mcp_action }
   end
 
   def test_global_mcp_expose_preserves_existing_settings_without_a_block
-    previous_actions = ActiveScaffold::Config::MCP.actions
-    ActiveScaffold::Config::MCP.actions = {list: {columns: [:id]}}
+    with_mcp_defaults do |global|
+      global.expose :list, columns: [:id]
+      action_config = global.expose(:list)
 
-    action_config = ActiveScaffold::Config::MCP.expose(:list)
-
-    assert_instance_of ActiveScaffold::MCP::ActionConfig, action_config
-    assert_equal [:id], action_config.columns
-  ensure
-    ActiveScaffold::Config::MCP.actions = previous_actions
+      assert_instance_of ActiveScaffold::MCP::ActionConfig, action_config
+      assert_equal [:id], action_config.columns
+    end
   end
 
   def test_mcp_config_accepts_a_validator_instance
@@ -2137,16 +2169,102 @@ class ActiveScaffoldMCPTest < Minitest::Test
     end
     ActiveScaffold::Config::MCP.settings_validator = validator
 
-    ActiveScaffold::Config::MCP.validate_mcp_setting!(:publish, :description, 'Publish a widget')
+    ActiveScaffold::Config::MCP.validate_setting!(:publish, :description, 'Publish a widget')
 
     assert_equal [[:publish, {description: 'Publish a widget'}]], calls
   ensure
     ActiveScaffold::Config::MCP.settings_validator = previous_validator
   end
 
+  def test_setting_for_resolves_the_registration_key_separately_from_action_defaults
+    config = ActiveScaffold::Config::MCP.new(generator_factory_core(update: nil))
+    config.update.optimistic_lock = :required
+    assert_nil config.setting_for(:update, :optimistic_lock)
+    config.expose :update, name: :dispatch, optimistic_lock: false
+    assert_equal false, config.setting_for('dispatch', 'optimistic_lock')
+    assert_equal :required, config.update.optimistic_lock
+    assert_nil config.setting_for(:update, :optimistic_lock)
+
+    config.update.description = 'Default'
+    assert_equal 'Default', config.setting_for(:dispatch, :description)
+  end
+
+  def test_wildcard_defaults_are_cached_per_controller_and_passed_to_generators
+    with_mcp_defaults do |global|
+      global.expose :all, label: 'Widgets'
+      global.list.columns = [:name]
+      core = generator_factory_core(list: generator_factory_action_config(:read, [:name]))
+      config = global.new(core)
+      config.list.columns = [:id]
+      factory = ActiveScaffold::MCP::GeneratorFactory.new
+      generator = Object.new
+      generator.define_singleton_method(:generate_tool_for) { |settings:, **| [settings] }
+      factory.register(generator, actions: :list)
+
+      settings = factory.generate_tools_for(Class.new, config).sole
+      assert_same settings, config.settings_for(:list)
+      assert_predicate settings, :frozen?
+      assert_equal({label: 'Widgets', columns: [:id]}, settings)
+      assert_same settings[:columns], config.setting_for('list', 'columns')
+      assert_same settings[:columns], config.list.columns
+      assert_raises(FrozenError) { config.filter_column_sets = {foreign_keys: :in} }
+      assert_raises(FrozenError) { config.list.columns = [:name] }
+
+      global.list.columns = [:status]
+      assert_equal [:status], global.new(core).setting_for(:list, :columns)
+      assert_equal [:id], config.setting_for(:list, :columns)
+    end
+  end
+
+  def test_single_setting_reads_do_not_copy_unrelated_properties
+    config = ActiveScaffold::Config::MCP.new(generator_factory_core(update: nil))
+    copies = 0
+    marker = Object.new
+    marker.define_singleton_method(:deep_dup) do
+      copies += 1
+      self
+    end
+    config.update.properties = {name: {default: marker}}
+    config.update.description = 'Edit'
+    tool = config.expose :update, name: :dispatch, description: 'Dispatch', properties: {note: {default: marker}}
+    copies = 0
+
+    assert_equal 'Edit', config.update.description
+    assert_equal 'Dispatch', tool.description
+    assert_nil tool.modules
+    assert_equal 0, copies
+    assert_same marker, tool.properties.dig(:note, :default)
+    assert_equal 1, copies
+  end
+
+  def test_single_settings_match_full_settings_and_preserve_mutation_isolation
+    config = ActiveScaffold::Config::MCP.new(generator_factory_core(list: nil))
+    config.filter_column_sets = {foreign_keys: :in}
+    config.expose :all, label: 'All', search: true
+    extension = Module.new
+    presenter = Class.new
+    config.list.modules = extension
+    config.list.description = 'Default'
+    tool = config.expose :list, name: :tickets, presenter:, search: false, filter_columns: {id: [:equal]}
+    settings = config.settings_for(:tickets)
+    settings.each { |key, value| assert_equal value, tool[key.to_s] }
+    assert_same presenter, tool.presenter
+    assert_same extension, tool.modules.first
+    tool.modules.clear
+    tool.description << ' changed'
+    tool.filter_columns[:id] << :in
+    assert_equal settings, config.settings_for(:tickets)
+
+    config.list.description = 'Changed'
+    assert_equal 'Changed', tool.description
+    tool.description = 'Override'
+    assert_equal 'Override', tool.description
+    assert_equal 'Changed', config.list.description
+  end
+
   def test_action_config_delegates_only_attribute_style_calls
     owner = Object.new
-    owner.define_singleton_method(:mcp_setting_for) { |_action, setting| setting }
+    owner.define_singleton_method(:default_setting_for) { |_action, setting| setting }
     action_config = ActiveScaffold::MCP::ActionConfig.new(owner, :list)
 
     assert_equal :columns, action_config.columns
@@ -2682,9 +2800,7 @@ class ActiveScaffoldMCPTest < Minitest::Test
 
   def list_mcp_config(core, name: nil, label: nil)
     Struct.new(:core, :name, :label) do
-      def exposed?(_action)
-        false
-      end
+      def each_tool_key; end
     end.new(
       core,
       name || core.model.model_name.route_key,
@@ -2711,6 +2827,8 @@ class ActiveScaffoldMCPTest < Minitest::Test
   def generator_factory_core(configs = {}, custom_actions: nil, **keyword_configs)
     configs = configs.merge(keyword_configs)
     Struct.new(:actions, :custom_actions) do
+      def model_id = :widgets
+
       define_method(:initialize) do |action_configs, custom|
         @action_configs = action_configs
         super(action_configs.keys, custom)
@@ -2722,8 +2840,20 @@ class ActiveScaffoldMCPTest < Minitest::Test
 
   def generator_factory_mcp_config(core, actions = {}, **keyword_actions)
     actions = actions.merge(keyword_actions)
-    Struct.new(:core, :actions) do
-      define_method(:settings_for) { |action_name| actions[action_name.to_sym] || {} }
-    end.new(core, actions)
+    ActiveScaffold::Config::MCP.new(core).tap do |config|
+      actions.each { |name, settings| config.expose(name, settings) }
+    end
+  end
+
+  def with_mcp_defaults
+    global = ActiveScaffold::Config::MCP
+    tools = global.duplicate_tools
+    defaults = global.duplicate_defaults
+    sets = global.filter_column_sets
+    yield global
+  ensure
+    global.instance_variable_set(:@tools, tools)
+    global.instance_variable_set(:@action_defaults, defaults)
+    global.filter_column_sets = sets
   end
 end

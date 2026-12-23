@@ -48,24 +48,25 @@ module ActiveScaffold
       end
 
       def generate_tools_for(controller_class, mcp_config)
-        exposed_action_names(mcp_config).flat_map do |action_name|
+        mcp_config.finalize_tool_settings!
+        names = Set.new
+        mcp_config.each_tool.flat_map do |_key, action_name, settings|
           action_config, custom = action_config_for(mcp_config.core, action_name)
-          settings = mcp_config.settings_for(action_name)
           generator = generator_for(action_name, action_config, custom:, settings:)
           unless generator
             raise GeneratorNotFound,
                   "no MCP tool generator registered for #{controller_class.name}##{action_name}"
           end
 
-          result = generate_tool(
-            generator,
-            controller_class: controller_class,
-            action_name: action_name,
-            action_config: action_config,
-            mcp_config: mcp_config,
-            settings:
+          result = generator.generate_tool_for(
+            controller_class:, action_name:, action_config:, mcp_config:, settings:
           )
-          Array(result).compact
+          Array(result).compact.each do |tool|
+            next unless tool.respond_to?(:tool_name)
+            next if names.add?(tool.tool_name)
+
+            raise ArgumentError, "Duplicate MCP tool name: #{tool.tool_name}"
+          end
         end
       end
 
@@ -75,16 +76,6 @@ module ActiveScaffold
         @registration_position += 1
         collection << Rule.new(generator:, attributes:, position: @registration_position)
         self
-      end
-
-      def exposed_action_names(mcp_config)
-        names = mcp_config.actions.keys - [:all]
-        available_names = (
-          mcp_config.core.actions.to_a + custom_action_names(mcp_config.core)
-        ).uniq
-        return names & available_names unless mcp_config.actions.key?(:all)
-
-        (names + available_names).uniq & available_names
       end
 
       def action_config_for(core_config, action_name)
@@ -132,28 +123,11 @@ module ActiveScaffold
         config.public_send(name) if config.respond_to?(name)
       end
 
-      def custom_action_names(core_config)
-        custom_actions = value_for(core_config, :custom_actions)
-        return [] unless custom_actions
-
-        if custom_actions.respond_to?(:keys)
-          custom_actions.keys.map(&:to_sym)
-        elsif custom_actions.respond_to?(:names)
-          custom_actions.names.map(&:to_sym)
-        else
-          []
-        end
-      end
-
       def custom_action_config_for(core_config, action_name)
         custom_actions = value_for(core_config, :custom_actions)
         return unless custom_actions.respond_to?(:[])
 
         custom_actions[action_name.to_sym] || custom_actions[action_name.to_s]
-      end
-
-      def generate_tool(generator, **arguments)
-        generator.generate_tool_for(**arguments)
       end
     end
   end

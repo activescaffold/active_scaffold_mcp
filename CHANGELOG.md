@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+### Changed
+
+- Register tools with `expose` instead of `actions=` or `exposed_actions=`.
+  Use `expose :all` for all enabled actions. Action accessors now set defaults
+  without registering tools. Supply tool names through `expose`'s `name:` option.
+
+- Removed `exposed?`. Use `each_tool` to check which actions have enabled tools.
+
 ### Added
+
+- Expose the same scaffold action under multiple names with independent settings.
+  Inspect registrations with `setting_for(key, setting)`, `settings_for(key)`
+  and `each_tool`.
+- Cache deeply frozen tool settings per controller at generation time. Reloaded
+  controllers resolve their own settings.
 
 - Infer write schemas from ActiveScaffold column constraints and support
   per-field schema overrides with `expose :create` and `expose :update`

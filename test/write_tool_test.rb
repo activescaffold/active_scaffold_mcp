@@ -140,6 +140,177 @@ class WriteToolTest < Minitest::Test
     assert_nil widget.note
   end
 
+  def test_two_tools_share_scaffold_updates_but_have_independent_settings
+    install_store
+    edit_extension = Module.new
+    dispatch_extension = Module.new
+    config = @core.mcp
+    config.update.optimistic_lock = :required
+    config.expose :show, name: :get_widget, columns: [:name]
+    config.expose :create, columns: [:name]
+    config.expose :update, columns: [:note], modules: edit_extension, description: 'Edit', optimistic_lock: false
+    config.expose :update, name: 'dispatch_widget', columns: %i[note state], modules: dispatch_extension,
+                           description: 'Dispatch', idempotent: true
+    show, create, edit, dispatch = ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, config)
+
+    assert_equal %w[update_write_widget dispatch_widget], [edit, dispatch].map(&:tool_name)
+    assert_equal %i[update update], [edit, dispatch].map(&:mcp_action_name)
+    assert_equal %w[Edit Dispatch], [edit, dispatch].map(&:description)
+    assert_operator edit, :<, edit_extension
+    refute_operator edit, :<, dispatch_extension
+    assert_operator dispatch, :<, dispatch_extension
+    refute_operator dispatch, :<, edit_extension
+    assert_equal %w[id note], edit.input_schema[:properties].keys
+    assert_equal %w[expected_version id note operation_id state], dispatch.input_schema[:properties].keys.sort
+    assert_equal %w[expected_version id operation_id], dispatch.input_schema[:required].sort
+    refute_predicate edit, :idempotent?
+    assert_predicate dispatch, :idempotent?
+
+    created = payload(create.call(name: 'sample'))
+    widget = WriteWidget.sole
+    assert_equal 'get_widget', created.dig('readback', 'tool')
+    assert_equal widget.lock_version, created.fetch('version')
+    assert_predicate edit.call(id: widget.id, note: 'edit', state: 'published'), :error?
+    payload(edit.call(id: widget.id, note: 'edit'))
+    version = payload(show.call(id: widget.id)).fetch('version')
+    args = {id: widget.id, state: 'published', expected_version: version, operation_id: SecureRandom.uuid}
+    result = payload(dispatch.call(args))
+    assert_equal result, payload(dispatch.call(args))
+    assert_predicate widget.reload, :state_published?
+    assert_equal 'edit', widget.note
+    assert_error(dispatch.call(**args, operation_id: SecureRandom.uuid), 'VERSION_CONFLICT')
+    widget.update!(name: 'locked')
+    assert_predicate edit.call(id: widget.id, note: 'denied'), :error?
+    assert_predicate dispatch.call(**args, expected_version: widget.lock_version, operation_id: SecureRandom.uuid), :error?
+  end
+
+  def test_named_updates_only_use_separate_operation_scopes
+    install_store
+    config = @core.mcp
+    config.update.idempotent = true
+    config.expose :update, name: :edit_note, columns: [:note]
+    config.expose :update, name: :edit_name, columns: [:name]
+    assert_nil config.settings_for(:update)
+    assert_equal([%i[edit_note update], %i[edit_name update]], config.each_tool.map { |key, action, _| [key, action] })
+    note, name = ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, config)
+
+    widget = WriteWidget.create!(name: 'old')
+    arguments = {id: widget.id, operation_id: SecureRandom.uuid}
+    payload(note.call(**arguments, note: 'a note'))
+    payload(name.call(**arguments, name: 'new'))
+    assert_equal %w[edit_name edit_note], MCPOperation.order(:tool_name).pluck(:tool_name)
+    assert_equal ['new', 'a note'], widget.reload.values_at(:name, :note)
+  end
+
+  def test_generation_freezes_nested_settings_and_reuses_them_on_the_frozen_scaffold
+    config = @core.mcp
+    config.update.columns = [:name]
+    extension = Module.new
+    tool = config.expose :update, name: :edit_widget, modules: extension,
+                                  properties: {name: {description: 'Original'}}
+    draft = config.settings_for(:edit_widget)
+    tool.description = 'Edit'
+    factory = ActiveScaffold::MCP::GeneratorFactory.new
+    controller = Class.new
+    first = factory.generate_tools_for(controller, config).sole
+    @core.deep_freeze!
+
+    settings = config.settings_for('edit_widget')
+    refute_same draft, settings
+    assert_equal 'Edit', settings[:description]
+    assert_same settings[:description], tool.description
+    assert_same extension, settings[:modules].sole
+    refute_predicate extension, :frozen?
+    refute_predicate WriteWidget, :frozen?
+    reflection = WriteWidget.reflect_on_association(:categories)
+    refute_predicate reflection, :frozen?
+    assert_same WriteCategory, reflection.klass
+    assert_raises(FrozenError) { settings[:properties][:name][:description] << ' changed' }
+    assert_raises(FrozenError) { settings[:columns] << :note }
+    assert_raises(FrozenError) { tool.description = 'Changed' }
+    assert_raises(FrozenError) { config.expose :create }
+
+    second = factory.generate_tools_for(controller, config).sole
+    refute_same first, second
+    assert_same settings, config.settings_for(:edit_widget)
+    assert_equal first.input_schema, second.input_schema
+  end
+
+  def test_reload_uses_the_replacement_controllers_own_settings
+    mcp = ActiveScaffold::MCP
+    original_names = mcp.generated_controller_names.dup
+    original_classes = mcp.generated_tool_classes.dup
+    original_tools = ActionMCP::ToolsRegistry.items.dup
+    mcp.generated_controller_names.clear
+    mcp.generated_tool_classes.clear
+
+    first = reloadable_widget_controller(@core, :name)
+    mcp.generate_tools_for(first, @core.mcp)
+    old_settings = @core.mcp.settings_for(:edit_widget)
+    Object.send(:remove_const, :ReloadableWidgetsController)
+    replacement = reloadable_widget_controller(scaffold(:write_widget, [:note]), :note)
+    mcp.reload_generated_tools!
+
+    tool = mcp.generated_tool_classes.sole
+    settings = replacement.active_scaffold_config.mcp.settings_for(:edit_widget)
+    assert_same replacement, tool.active_scaffold_controller_class
+    refute_same old_settings, settings
+    assert_equal [:name], old_settings[:columns]
+    assert_equal [:note], settings[:columns]
+    assert_predicate settings, :frozen?
+    assert_includes tool.input_schema[:properties], 'note'
+    refute_includes tool.input_schema[:properties], 'name'
+  ensure
+    Object.send(:remove_const, :ReloadableWidgetsController) if Object.const_defined?(:ReloadableWidgetsController, false)
+    mcp.generated_controller_names.replace(original_names)
+    mcp.generated_tool_classes.replace(original_classes)
+    ActionMCP::ToolsRegistry.items.replace(original_tools)
+  end
+
+  def test_readback_discovery_does_not_rebuild_settings_for_each_tool
+    config = @core.mcp
+    config.expose :show, name: :get_widget
+    config.expose :create, columns: [:name]
+    config.expose :update, optimistic_lock: false
+    config.expose :update, name: :edit_widget, optimistic_lock: :required
+    lookups = []
+    config.define_singleton_method(:effective_settings) do |key|
+      lookups << key
+      super(key)
+    end
+
+    show, create, edit, named = ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, config)
+    assert_equal %i[get_widget create update edit_widget], lookups
+    assert_equal :lock_version, show.mcp_version_column
+    assert_equal :lock_version, create.mcp_version_column
+    assert_nil edit.mcp_version_column
+    assert_equal 'get_widget', named.mcp_readback_tool
+  end
+
+  def test_readback_prefers_unnamed_show_and_ignores_disabled_updates
+    @core.actions.exclude :update
+    config = @core.mcp
+    config.expose :show, name: :get_widget
+    config.expose :show
+    config.expose :update, name: :edit_widget, optimistic_lock: :required
+    config.expose :create, columns: [:name]
+    tools = ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, config)
+
+    assert_equal %w[get_widget show_write_widget create_write_widget], tools.map(&:tool_name)
+    assert_equal 'show_write_widget', tools.last.mcp_readback_tool
+    tools.each { |tool| assert_nil tool.mcp_version_column }
+  end
+
+  def test_duplicate_generated_names_fail_even_with_distinct_keys
+    config = @core.mcp
+    config.expose :update, columns: [:name]
+    config.expose :update, name: :update_write_widget, columns: [:note]
+    error = assert_raises(ArgumentError) do
+      ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, config)
+    end
+    assert_includes error.message, 'update_write_widget'
+  end
+
   def test_only_updates_require_a_changed_field
     @core = scaffold(:timestamp_widget, [:name])
     create, update = generate(create: [:name], update: [:name])
@@ -395,7 +566,6 @@ class WriteToolTest < Minitest::Test
   end
 
   def test_expose_overrides_properties_by_column_or_argument
-    @core.mcp.actions = {}
     @core.mcp.expose :update, columns: %i[note owner tags], properties: {
       'note' => {description: 'Public note', min_length: 2, maxLength: 8, nullable: false, required: true},
       owner_id: {minimum: 1}, tags: {max_items: 2, items: {minimum: 1}}
@@ -555,6 +725,13 @@ class WriteToolTest < Minitest::Test
 
   private
 
+  def reloadable_widget_controller(core, column)
+    core.mcp.expose :update, name: :edit_widget, columns: [column]
+    controller = Class.new
+    controller.define_singleton_method(:active_scaffold_config) { core }
+    Object.const_set(:ReloadableWidgetsController, controller)
+  end
+
   def scaffold(model, columns)
     core = ActiveScaffold::Config::Core.new(model)
     core.actions << :mcp
@@ -564,8 +741,9 @@ class WriteToolTest < Minitest::Test
   end
 
   def generate(**actions)
-    @core.mcp.actions = actions
-    ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, @core.mcp)
+    config = ActiveScaffold::Config::MCP.new(@core)
+    actions.each { |name, settings| config.expose(name, settings) }
+    ActiveScaffold::MCP::GeneratorFactory.new.generate_tools_for(Class.new, config)
   end
 
   def install_store
